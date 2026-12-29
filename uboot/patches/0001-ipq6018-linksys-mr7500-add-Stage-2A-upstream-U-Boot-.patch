@@ -1,4 +1,4 @@
-From f69ae4fe28f41ff37372a6b54be105a427adb278 Mon Sep 17 00:00:00 2001
+From e4ea9726bdd3f22b39d0a1432d9c5187bb672ed8 Mon Sep 17 00:00:00 2001
 From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
 Date: Tue, 29 Dec 2026 10:51:07 +0000
 Subject: [PATCH] ipq6018: linksys mr7500: add Stage 2A upstream U-Boot
@@ -16,20 +16,20 @@ Subject: [PATCH] ipq6018: linksys mr7500: add Stage 2A upstream U-Boot
  .../dts/ipq6018-linksys-mr7500-u-boot.dtsi    |  62 ++++
  arch/arm/mach-snapdragon/board.c              |  31 +-
  board/qualcomm/mr7500/Makefile                |   2 +
- board/qualcomm/mr7500/mr7500.c                | 340 ++++++++++++++++++
- board/qualcomm/mr7500/mr7500.env              |  40 +++
+ board/qualcomm/mr7500/mr7500.c                | 347 ++++++++++++++++++
+ board/qualcomm/mr7500/mr7500.env              |  40 ++
  configs/linksys_mr7500_defconfig              | 127 +++++++
  drivers/clk/qcom/Kconfig                      |   7 +
  drivers/clk/qcom/Makefile                     |   1 +
- drivers/clk/qcom/clock-ipq6018.c              | 112 ++++++
- drivers/net/mdio-ipq4019.c                    | 146 +++++---
+ drivers/clk/qcom/clock-ipq6018.c              | 137 +++++++
+ drivers/net/mdio-ipq4019.c                    | 133 ++++---
  drivers/net/phy/aquantia.c                    |  14 +
  drivers/phy/qcom/phy-qcom-qusb2.c             |  26 ++
  drivers/pinctrl/qcom/Kconfig                  |   8 +
  drivers/pinctrl/qcom/Makefile                 |   1 +
  drivers/pinctrl/qcom/pinctrl-ipq6018.c        | 127 +++++++
- .../src/arm64/qcom/ipq6018-linksys-mr7500.dts | 210 +++++++++++
- 16 files changed, 1192 insertions(+), 62 deletions(-)
+ .../src/arm64/qcom/ipq6018-linksys-mr7500.dts | 213 +++++++++++
+ 16 files changed, 1214 insertions(+), 62 deletions(-)
  create mode 100644 arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
  create mode 100644 board/qualcomm/mr7500/Makefile
  create mode 100644 board/qualcomm/mr7500/mr7500.c
@@ -183,10 +183,10 @@ index 00000000..27dede6a
 +obj-y := mr7500.o
 diff --git a/board/qualcomm/mr7500/mr7500.c b/board/qualcomm/mr7500/mr7500.c
 new file mode 100644
-index 00000000..c726a0e8
+index 00000000..fbc44535
 --- /dev/null
 +++ b/board/qualcomm/mr7500/mr7500.c
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,347 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * Linksys MR7500 (Hydra Pro 6E, IPQ6018) Stage 2A board support.
@@ -279,7 +279,7 @@ index 00000000..c726a0e8
 +
 +int misc_init_r(void)
 +{
-+	struct udevice *btn;
++	struct udevice *btn, *mdio;
 +	int reset_pressed = 0;
 +	int wps_pressed = 0;
 +
@@ -315,6 +315,13 @@ index 00000000..c726a0e8
 +	} else {
 +		env_set("mr7500_btn", "none");
 +	}
++
++	/*
++	 * mdio-uclass post_probe requests reset-gpios GPIOD_IS_OUT_ACTIVE,
++	 * holding QCA8075 in reset until dm_mdio_reset() pulses and releases it.
++	 */
++	if (!uclass_get_device_by_name(UCLASS_MDIO, "mdio@90000", &mdio))
++		dm_mdio_reset(mdio);
 +
 +	return 0;
 +}
@@ -738,10 +745,10 @@ index c0d95a63..d8cdab73 100644
  obj-$(CONFIG_CLK_QCOM_QCM2290) += clock-qcm2290.o
 diff --git a/drivers/clk/qcom/clock-ipq6018.c b/drivers/clk/qcom/clock-ipq6018.c
 new file mode 100644
-index 00000000..8b661e56
+index 00000000..f5fef534
 --- /dev/null
 +++ b/drivers/clk/qcom/clock-ipq6018.c
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,137 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Clock driver for Qualcomm IPQ6018 GCC (Stage 2A: UART3, QPIC, MDIO, USB0, PRNG)
@@ -749,6 +756,8 @@ index 00000000..8b661e56
 + * Register offsets verified against Linux 6.18.68 drivers/clk/qcom/gcc-ipq6018.c.
 + */
 +
++#include <asm/io.h>
++#include <linux/delay.h>
 +#include <linux/types.h>
 +#include <clk-uclass.h>
 +#include <dm.h>
@@ -758,9 +767,17 @@ index 00000000..8b661e56
 +
 +#include "clock-qcom.h"
 +
-+/* GCC parent map for BLSP1 UART3: P_XO=0, P_GPLL0=1, P_GPLL0_DIV2=4 (400 MHz) */
++/* GCC parent map sources (verified against Linux 6.18 gcc-ipq6018.c) */
++#define IPQ6018_CFG_CLK_SRC_XO			(0 << 8)
++#define IPQ6018_CFG_CLK_SRC_GPLL0		(1 << 8)
 +#define IPQ6018_CFG_CLK_SRC_GPLL0_DIV2		(4 << 8)
 +#define GCC_BLSP1_UART3_APPS_CMD_RCGR		0x04034
++#define GCC_USB0_MASTER_CMD_RCGR		0x3e00c
++#define GCC_USB0_MOCK_UTMI_CMD_RCGR		0x3e020
++#define GCC_USB0_PIPE_CLK_SRC_REG		0x3e048
++#define GCC_USB0_PIPE_MUX_SHIFT			8
++#define GCC_USB0_PIPE_MUX_MASK			(0x3 << GCC_USB0_PIPE_MUX_SHIFT)
++#define GCC_USB0_PIPE_MUX_XO			(2 << GCC_USB0_PIPE_MUX_SHIFT)
 +
 +static ulong ipq6018_set_rate(struct clk *clk, ulong rate)
 +{
@@ -781,9 +798,16 @@ index 00000000..8b661e56
 +		return rate;
 +	case GCC_SYS_NOC_USB0_AXI_CLK:
 +	case GCC_USB0_MASTER_CLK:
++		/* GPLL0 (800 MHz) / 6 (hid_div = 11) = 133.33 MHz */
++		clk_rcg_set_rate_mnd(priv->base, GCC_USB0_MASTER_CMD_RCGR,
++				     11, 0, 0, IPQ6018_CFG_CLK_SRC_GPLL0, 8);
++		return 133333333;
 +	case GCC_USB0_MOCK_UTMI_CLK:
++		/* XO (24 MHz) / 1 (hid_div = 1) = 24 MHz */
++		clk_rcg_set_rate_mnd(priv->base, GCC_USB0_MOCK_UTMI_CMD_RCGR,
++				     1, 0, 0, IPQ6018_CFG_CLK_SRC_XO, 8);
++		return 24000000;
 +	case GCC_USB0_AUX_CLK:
-+		/* Keep SBL1/QSEE boot-configured USB RCG dividers intact */
 +		return rate;
 +	default:
 +		return -EINVAL;
@@ -798,7 +822,7 @@ index 00000000..8b661e56
 +	GATE_CLK_POLLED(GCC_USB0_MASTER_CLK,		0x3e000, BIT(0),  0x3e000),
 +	GATE_CLK_POLLED(GCC_USB0_SLEEP_CLK,		0x3e004, BIT(0),  0x3e004),
 +	GATE_CLK_POLLED(GCC_USB0_MOCK_UTMI_CLK,		0x3e008, BIT(0),  0x3e008),
-+	GATE_CLK_POLLED(GCC_USB0_PIPE_CLK,		0x3e040, BIT(0),  0x3e040),
++	GATE_CLK(GCC_USB0_PIPE_CLK,			0x3e040, BIT(0)),
 +	GATE_CLK_POLLED(GCC_USB0_AUX_CLK,		0x3e044, BIT(0),  0x3e044),
 +	GATE_CLK_POLLED(GCC_USB0_PHY_CFG_AHB_CLK,	0x3e080, BIT(0),  0x3e080),
 +	GATE_CLK_POLLED(GCC_QPIC_CLK,			0x57020, BIT(0),  0x57020),
@@ -812,6 +836,14 @@ index 00000000..8b661e56
 +
 +	if (clk->id >= ARRAY_SIZE(ipq6018_clks) || !ipq6018_clks[clk->id].reg)
 +		return 0;
++
++	if (clk->id == GCC_USB0_MASTER_CLK) {
++		/* HS-only mode: mux USB0 pipe clock onto XO (bits [9:8] = 2) */
++		clrsetbits_le32(priv->base + GCC_USB0_PIPE_CLK_SRC_REG,
++				GCC_USB0_PIPE_MUX_MASK, GCC_USB0_PIPE_MUX_XO);
++		qcom_gate_clk_en(priv, GCC_USB0_PIPE_CLK);
++		udelay(10);
++	}
 +
 +	return qcom_gate_clk_en(priv, clk->id);
 +}
@@ -855,10 +887,10 @@ index 00000000..8b661e56
 +	.flags		= DM_FLAG_PRE_RELOC | DM_FLAG_DEFAULT_PD_CTRL_OFF,
 +};
 diff --git a/drivers/net/mdio-ipq4019.c b/drivers/net/mdio-ipq4019.c
-index c824c3da..aa16f527 100644
+index c824c3da..cd73e09b 100644
 --- a/drivers/net/mdio-ipq4019.c
 +++ b/drivers/net/mdio-ipq4019.c
-@@ -1,16 +1,15 @@
+@@ -1,16 +1,13 @@
  // SPDX-License-Identifier: GPL-2.0+
  /*
 - * Qualcomm IPQ4019 MDIO driver
@@ -873,14 +905,12 @@ index c824c3da..aa16f527 100644
 + * C45 support aligned with Linux 6.18 drivers/net/mdio/mdio-ipq4019.c.
   */
  
-+#include <asm/gpio.h>
  #include <asm/io.h>
 +#include <clk.h>
-+#include <linux/delay.h>
  #include <dm.h>
  #include <errno.h>
  #include <linux/bitops.h>
-@@ -18,24 +17,33 @@
+@@ -18,24 +15,32 @@
  #include <miiphy.h>
  #include <phy.h>
  
@@ -923,11 +953,10 @@ index c824c3da..aa16f527 100644
  struct ipq4019_mdio_priv {
  	phys_addr_t mdio_base;
 +	struct clk mdio_clk;
-+	struct gpio_desc reset_gpio;
  };
  
  static int ipq4019_mdio_wait_busy(struct ipq4019_mdio_priv *priv)
-@@ -43,56 +51,73 @@ static int ipq4019_mdio_wait_busy(struct ipq4019_mdio_priv *priv)
+@@ -43,56 +48,73 @@ static int ipq4019_mdio_wait_busy(struct ipq4019_mdio_priv *priv)
  	unsigned int busy;
  
  	return readl_poll_sleep_timeout(priv->mdio_base + MDIO_CMD_REG, busy,
@@ -1025,23 +1054,13 @@ index c824c3da..aa16f527 100644
  	if (ipq4019_mdio_wait_busy(priv))
  		return -ETIMEDOUT;
  
-@@ -121,25 +146,44 @@ static int ipq4019_mdio_probe(struct udevice *dev)
+@@ -121,25 +143,34 @@ static int ipq4019_mdio_probe(struct udevice *dev)
  	if (priv->mdio_base == FDT_ADDR_T_NONE)
  		return -EINVAL;
  
 -	/* Enter Clause 22 mode */
 +	if (!clk_get_by_index(dev, 0, &priv->mdio_clk))
 +		clk_enable(&priv->mdio_clk);
-+
-+	/* Optional shared MDIO/PHY reset GPIO (e.g. QCA8075 reset on GPIO 75) */
-+	if (!gpio_request_by_name(dev, "reset-gpios", 0, &priv->reset_gpio,
-+				  GPIOD_IS_OUT) &&
-+	    dm_gpio_is_valid(&priv->reset_gpio)) {
-+		dm_gpio_set_value(&priv->reset_gpio, 1);
-+		mdelay(10);
-+		dm_gpio_set_value(&priv->reset_gpio, 0);
-+		mdelay(20);
-+	}
 +
 +	/* Default to Clause 22 mode and ~1.56 MHz MDC (div 64 from 100 MHz AHB) */
  	data = readl(priv->mdio_base + MDIO_MODE_REG);
@@ -1313,10 +1332,10 @@ index 00000000..7a161e8c
 +};
 diff --git a/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts b/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
 new file mode 100644
-index 00000000..dd428e92
+index 00000000..ddf8248e
 --- /dev/null
 +++ b/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,213 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +/*
 + * Linksys MR7500 (Hydra Pro 6E, IPQ6018) Stage 2A U-Boot Device Tree
@@ -1468,6 +1487,8 @@ index 00000000..dd428e92
 +	pinctrl-0 = <&mdio_pins>;
 +	pinctrl-names = "default";
 +	reset-gpios = <&tlmm 75 GPIO_ACTIVE_LOW>;
++	reset-delay-us = <10000>;
++	reset-post-delay-us = <50000>;
 +	status = "okay";
 +
 +	qca8075_0: ethernet-phy@0 {
@@ -1502,6 +1523,7 @@ index 00000000..dd428e92
 +};
 +
 +&usb3 {
++	qcom,select-utmi-as-pipe-clk;
 +	status = "okay";
 +};
 +
