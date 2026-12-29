@@ -68,9 +68,9 @@ check "0003 uses request_firmware_direct" grep -q 'request_firmware_direct' "$P3
 check "0003 handles fw_deferred" grep -q 'fw_deferred' "$P3"
 
 # 6. NSS 12.5 trimmed kernel patch stack (all 11 non-empty)
-check "openwrt/patches-nss has 11 non-empty patches" bash -c "
+check "openwrt/patches-nss has 12 non-empty patches" bash -c "
     count=\$(find '$REPO_ROOT/openwrt/patches-nss' -maxdepth 1 -name '*.patch' -type f -size +0c | wc -l)
-    [ \"\$count\" -eq 11 ]
+    [ \"\$count\" -eq 12 ]
 "
 
 # 7. Persisted NSS kernel config fragment

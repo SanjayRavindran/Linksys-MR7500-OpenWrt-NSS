@@ -519,47 +519,17 @@
 
 /*
  * Linux 6.18 ipq6018.dtsi references &uniphy0, &uniphy1, and &cmn_pll from &gcc.
- * When using qca-ssdk/qca-nss-dp (NSS 12.5), SSDK configures UNIPHY/CMN_PLL
- * directly, so point &gcc at fixed-clock placeholders matching gcc-ipq6018's
- * clock-names order.
+ * Under NSS 12.5, qca-ssdk registers uniphy{0,1}_gcc_{rx,tx}_clk dynamically
+ * via clk_register(); omit them from DT clocks/clock-names so GCC resolves
+ * them via the .name fallbacks restored by patch 0980 without -EEXIST.
  */
-&soc {
-	uniphy0_gcc_rx_clk: uniphy0-gcc-rx-clk {
-		compatible = "fixed-clock";
-		clock-frequency = <125000000>;
-		clock-output-names = "uniphy0_gcc_rx_clk";
-		#clock-cells = <0>;
-	};
-
-	uniphy0_gcc_tx_clk: uniphy0-gcc-tx-clk {
-		compatible = "fixed-clock";
-		clock-frequency = <125000000>;
-		clock-output-names = "uniphy0_gcc_tx_clk";
-		#clock-cells = <0>;
-	};
-
-	uniphy1_gcc_rx_clk: uniphy1-gcc-rx-clk {
-		compatible = "fixed-clock";
-		clock-frequency = <312500000>;
-		clock-output-names = "uniphy1_gcc_rx_clk";
-		#clock-cells = <0>;
-	};
-
-	uniphy1_gcc_tx_clk: uniphy1-gcc-tx-clk {
-		compatible = "fixed-clock";
-		clock-frequency = <312500000>;
-		clock-output-names = "uniphy1_gcc_tx_clk";
-		#clock-cells = <0>;
-	};
-};
-
 &gcc {
 	clocks = <&xo>,
 		 <&sleep_clk>,
-		 <&uniphy0_gcc_rx_clk>,
-		 <&uniphy0_gcc_tx_clk>,
-		 <&uniphy1_gcc_rx_clk>,
-		 <&uniphy1_gcc_tx_clk>,
 		 <&bias_pll_cc_clk>,
 		 <&bias_pll_nss_noc_clk>;
+	clock-names = "xo",
+		      "sleep_clk",
+		      "bias_pll_cc_clk",
+		      "bias_pll_nss_noc_clk";
 };

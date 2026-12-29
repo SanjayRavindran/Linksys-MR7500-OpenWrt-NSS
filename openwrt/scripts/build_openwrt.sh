@@ -130,7 +130,7 @@ if [ "$BUILD_MODE" = "nss" ]; then
         fi
     }
     (cd "$OWRT_DIR/files-nss" && find . -type f | while read -r rel; do
-        sync_if_changed "$OWRT_DIR/files-nss/$rel" "$BUILD_DIR/target/linux/qualcommax/$rel"
+        sync_if_changed "$OWRT_DIR/files-nss/$rel" "$BUILD_DIR/target/linux/qualcommax/files/$rel"
     done)
     sync_if_changed "$OWRT_DIR/dts-nss/ipq6018-mr7500.dts" "$BUILD_DIR/target/linux/qualcommax/dts/ipq6018-mr7500.dts"
     for pp in "$OWRT_DIR/patches-nss/"*.patch; do
@@ -139,7 +139,7 @@ if [ "$BUILD_MODE" = "nss" ]; then
     # Keep already-extracted build_dir DTSI files in sync
     for ldir in "$BUILD_DIR"/build_dir/target-*/linux-qualcommax_ipq60xx/linux-*/arch/arm64/boot/dts/qcom; do
         [ -d "$ldir" ] || continue
-        for dtsi in "$OWRT_DIR/files-nss/files/arch/arm64/boot/dts/qcom/"*.dtsi; do
+        for dtsi in "$OWRT_DIR/files-nss/arch/arm64/boot/dts/qcom/"*.dtsi; do
             [ -f "$dtsi" ] && sync_if_changed "$dtsi" "$ldir/$(basename "$dtsi")"
         done
     done
