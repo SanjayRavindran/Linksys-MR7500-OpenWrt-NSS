@@ -1,4 +1,4 @@
-From 18d68aecbfda2603c69bd7da7780f054869b6249 Mon Sep 17 00:00:00 2001
+From ce6f5a304f8773ff28fce0c2ecc0220c61bf5b51 Mon Sep 17 00:00:00 2001
 From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
 Date: Tue, 29 Dec 2026 10:51:07 +0000
 Subject: [PATCH] ipq6018: linksys mr7500: add Stage 2A upstream U-Boot
@@ -16,7 +16,7 @@ Subject: [PATCH] ipq6018: linksys mr7500: add Stage 2A upstream U-Boot
  .../dts/ipq6018-linksys-mr7500-u-boot.dtsi    |  61 ++++
  arch/arm/mach-snapdragon/board.c              |  17 +-
  board/qualcomm/mr7500/Makefile                |   2 +
- board/qualcomm/mr7500/mr7500.c                | 339 ++++++++++++++++++
+ board/qualcomm/mr7500/mr7500.c                | 340 ++++++++++++++++++
  board/qualcomm/mr7500/mr7500.env              |  40 +++
  configs/linksys_mr7500_defconfig              | 125 +++++++
  drivers/clk/qcom/Kconfig                      |   7 +
@@ -28,8 +28,8 @@ Subject: [PATCH] ipq6018: linksys mr7500: add Stage 2A upstream U-Boot
  drivers/pinctrl/qcom/Kconfig                  |   8 +
  drivers/pinctrl/qcom/Makefile                 |   1 +
  drivers/pinctrl/qcom/pinctrl-ipq6018.c        | 127 +++++++
- .../src/arm64/qcom/ipq6018-linksys-mr7500.dts | 197 ++++++++++
- 16 files changed, 1143 insertions(+), 56 deletions(-)
+ .../src/arm64/qcom/ipq6018-linksys-mr7500.dts | 210 +++++++++++
+ 16 files changed, 1157 insertions(+), 56 deletions(-)
  create mode 100644 arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
  create mode 100644 board/qualcomm/mr7500/Makefile
  create mode 100644 board/qualcomm/mr7500/mr7500.c
@@ -157,10 +157,10 @@ index 00000000..27dede6a
 +obj-y := mr7500.o
 diff --git a/board/qualcomm/mr7500/mr7500.c b/board/qualcomm/mr7500/mr7500.c
 new file mode 100644
-index 00000000..0ebf98df
+index 00000000..5cd8866a
 --- /dev/null
 +++ b/board/qualcomm/mr7500/mr7500.c
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,340 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * Linksys MR7500 (Hydra Pro 6E, IPQ6018) Stage 2A board support.
@@ -257,7 +257,8 @@ index 00000000..0ebf98df
 +	int reset_pressed = 0;
 +	int wps_pressed = 0;
 +
-+	/* Default LED: solid blue */
++	/* Default LED: solid blue (all others explicitly off) */
++	mr7500_set_led("usb-blue", LEDST_OFF);
 +	mr7500_set_led("system-red", LEDST_OFF);
 +	mr7500_set_led("system-green", LEDST_OFF);
 +	mr7500_set_led("system-blue", LEDST_ON);
@@ -1260,10 +1261,10 @@ index 00000000..7a161e8c
 +};
 diff --git a/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts b/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
 new file mode 100644
-index 00000000..e0e69c8a
+index 00000000..dd428e92
 --- /dev/null
 +++ b/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,210 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +/*
 + * Linksys MR7500 (Hydra Pro 6E, IPQ6018) Stage 2A U-Boot Device Tree
@@ -1318,25 +1319,31 @@ index 00000000..e0e69c8a
 +
 +	leds {
 +		compatible = "gpio-leds";
++		pinctrl-0 = <&led_pins>;
++		pinctrl-names = "default";
 +
 +		system-blue {
 +			label = "system-blue";
 +			gpios = <&tlmm 29 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
 +		};
 +
 +		usb-blue {
 +			label = "usb-blue";
 +			gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
 +		};
 +
 +		system-red {
 +			label = "system-red";
 +			gpios = <&tlmm 31 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
 +		};
 +
 +		system-green {
 +			label = "system-green";
 +			gpios = <&tlmm 32 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
 +		};
 +	};
 +
@@ -1351,6 +1358,13 @@ index 00000000..e0e69c8a
 +};
 +
 +&tlmm {
++	led_pins: led-state {
++		pins = "gpio29", "gpio30", "gpio31", "gpio32";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
 +	button_pins: button-state {
 +		wps-button {
 +			pins = "gpio37";
