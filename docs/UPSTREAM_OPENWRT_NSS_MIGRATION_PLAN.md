@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+> ### Current Status (2026-12-29) — Upstream OpenWrt `6.18.68` + Self-Hosted NSS `12.5` & U-Boot `v2026.10` Stage 2A v3 LIVE-VERIFIED
+> - **OpenWrt `6.18.68` + Self-Hosted NSS `12.5-210-CP.R`:** COMPLETE & LIVE on Slot 2 (`boot_part=2`, `switch-ap-mode` `57/57`, `router-mode` `56/56`, `1.8 GHz` CPRv4, `416 MiB` RAM, `ramoops`/`pstore`, `18/18` IRQs pinned off CPU 0, zero shutdown `WARNING`, Slot 1 `6.12.92` untouched fallback).
+> - **U-Boot `v2026.10` Stage 2A v3:** COMPLETE & RAM-BOOT VERIFIED via UART (`mdio@90000` C22+C45, `aq_phy_restart`, `usb@8a00000` xHCI, LEDs/buttons/SMEM). **NOT flashed to `0:APPSBL`.**
+> - **Remaining Next Steps:** (1) Re-run 2.5GbE `iperf3` on `wan` once a live 2.5GbE peer is attached, (2) U-Boot Stage 2B `qcom_qpic_nand`, (3) Stage 2C `ipq6018_ppe_edma`, (4) Stage 3 `0_QSEE` AArch64 cold-boot handoff verification before flashing `0:APPSBL`.
+
 # Linksys MR7500 — Upstream OpenWrt `main` (`6.18+`) + NSS 12.5 Migration & `@rea` Plan
 
 **Last updated:** 2026-12-14

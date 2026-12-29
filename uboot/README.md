@@ -1,10 +1,16 @@
-# Linksys MR7500 — Upstream U-Boot (`v2026.10`, ARM64)
+# Linksys MR7500 — Upstream U-Boot (`v2026.10`, ARM64, Stage 2A v3)
 
-See [UBOOT_GAP_ANALYSIS_AND_OPTIMIZATION.md](../docs/rea/UBOOT_GAP_ANALYSIS_AND_OPTIMIZATION.md) for the complete 78-command stock `0_APPSBL` parity matrix and optimization analysis, and [UBOOT_AND_BOOTCHAIN_ANALYSIS.md](../docs/rea/UBOOT_AND_BOOTCHAIN_ANALYSIS.md) for the `@rea` Ghidra analysis of `0_APPSBL` and `0_QSEE`.
+See [UBOOT_GAP_ANALYSIS_AND_OPTIMIZATION.md](../docs/rea/UBOOT_GAP_ANALYSIS_AND_OPTIMIZATION.md) for the complete 78-command stock `0_APPSBL` parity matrix and [UBOOT_AND_BOOTCHAIN_ANALYSIS.md](../docs/rea/UBOOT_AND_BOOTCHAIN_ANALYSIS.md) for the `@rea` Ghidra analysis of `0_APPSBL` and `0_QSEE`.
+
+> [!CAUTION]
+> ### DISCLAIMER & LIMITATION OF LIABILITY
+> **The author(s), contributors, and maintainers are NOT responsible for bricked devices, damaged hardware, lost calibration data, bootloops, or voided warranties resulting from building, RAM-booting, or flashing U-Boot.**
+> **DO NOT flash `0:APPSBL` (`mtd7`) with Stage 2A.** All Stage 2A testing MUST be performed strictly via volatile RAM-boot (`tftp` + `bootm 0x44000000`) until all 3 Stage 2B/3 gates below are completed and UART-verified. **PROCEED STRICTLY AT YOUR OWN RISK.**
+
+> [!NOTE]
+> Developed with AI coding assistance and empirically verified via live UART (`115200 8N1`) RAM-boot telemetry on physical Linksys MR7500 hardware.
 
 ## 1. Signed vs. Unsigned Boot Chain Policy
-
-On the Linksys MR7500 (`IPQ6018`, Cybertan `divo`), early boot stages are **Qualcomm-signed and kept untouched as-is**:
 
 | Partition | Container | Auth Status | Policy |
 |---|---|---|---|
@@ -13,49 +19,47 @@ On the Linksys MR7500 (`IPQ6018`, Cybertan `divo`), early boot stages are **Qual
 | `0:DEVCFG` (`mtd3`) | ELF64 | **Signed** (`sig_sz=0x100`, `cert_sz=0x1800`) | Keep untouched |
 | `0:RPM` (`mtd4`) | ELF32 (Cortex-M3) | **Signed** (`sig_sz=0x100`, `cert_sz=0x1800`) | Keep untouched |
 | `0:CDT` (`mtd5`) | Raw DDR config table | Metadata | Keep untouched |
-| **`0:APPSBL` (`mtd7`)** | **MBN v6 ELF (`image_id=21`)** | **Unsigned** (`sig_sz=0`, `cert_sz=0`, **SHA-384 hash table only**) | **Upstream U-Boot target** |
+| **`0:APPSBL` (`mtd7`)** | **MBN v6 ELF (`image_id=21`)** | **Unsigned** (`sig_sz=0`, `cert_sz=0`, **SHA-384 hash table only**) | **Upstream U-Boot target (after Stage 2B/3)** |
 
-`uboot/scripts/mkmbn_elf.py` implements the exact 48-byte MBN v6 header (`image_id=21`, `version=6`, `hash_tbl_sz = code_sz = num_ph * 48`, `sig_sz = cert_sz = 0`) followed by SHA-384 digests per program header, verified byte-for-byte against stock `0_APPSBL_uboot.bin`.
+**Proprietary blobs in upstream U-Boot `v2026.10` Stage 2A v3:** **ZERO** (100% open-source AArch64 build; `mkmbn_elf.py` only computes SHA-384 hashes over ELF segments).
 
-## 2. Stage 2A Features (Built & Verified Offline — Safe RAM-Boot)
+## 2. Stage 2A v3 Features (Live RAM-Boot Verified 2026-12-29)
 
-Built from vanilla upstream `u-boot/u-boot` **`v2026.10`** (`5508406582f6f7120dce0c4b3059819a41788db2`):
+Built from vanilla upstream `u-boot/u-boot` **`v2026.10`** (`5508406582f6f7120dce0c4b3059819a41788db2`, `mr7500-stage1` commit `e4ea9726`, exported patch `uboot/patches/0001-*.patch`):
 
-* **Stock Linksys Feature Parity:**
-  * Exact dual-boot environment (`boot_part=2`, `auto_recovery=yes`, `bootlimit=3`, `prikern=0xb80000`, `altkern=0x5d80000`, `kernsize=0x800000`, `imgsize=0x5200000`, `loadaddr=0x44000000`, `fdt_high=0x48500000`, `partbootargs`/`partbootargs2`, `bootpart1`/`bootpart2`, `flashimg`/`flashimg2`, `ipaddr=192.168.1.1`, `serverip=192.168.1.254`).
-  * `smeminfo` (parses SMEM item `9`, prints all 20 `0:MIBIB` partitions; `smeminfo mtdparts` exports env).
-  * `devinfo` (`load`, `show`, `get`, `apply` to set `ethaddr` & `serial#`).
-  * `aq_phy_restart` (GPIO 77 active-low reset + C45 ID/FW probe at `mdio@90000` PHY 8).
-* **Performance & Recovery Upgrades Beyond Stock:**
-  * **ARM64 MMU + I/D-Cache + XPU TZ Carveout:** Only `memory@4a600000` (`tz`, 4 MiB) is marked `no-map` (`PTE_TYPE_FAULT`) in U-Boot's own DTB so Cortex-A53 speculative prefetches cannot fault TrustZone while U-Boot (`0x4a400000`) and SMEM (`0x4aa00000`) stay accessible.
-  * **RFC 7440 Windowed TFTP:** `TFTP_WINDOWSIZE=4`, `TFTP_BLOCKSIZE=1468`, `TFTP_TSIZE=y` (3–4× faster than stock).
-  * **Multi-mode Recovery:** `tftpsrv` (push-mode TFTP server), `tftp`, `tftpput`, `wget` (HTTP), USB 3.0 Host (`QUSB2`+`DWC3`+`xHCI`) with mass storage (`FAT`/`EXT4`) + USB Ethernet (`ASIX`/`AX88179`/`RTL8152`/`SMSC95XX`), serial `loadb`/`loads`, and 10-entry interactive ANSI `bootmenu`.
-  * **Hardware Buttons & RGB LEDs:** Hold **Reset (GPIO 56)** → Amber LED + recovery `bootmenu`; hold **WPS (GPIO 37)** → Green LED + swap `boot_part` (`1 ↔ 2`); normal boot → Blue LED (`GPIO 29`), CSR8811 BT held in reset (`GPIO 34`).
-  * **Modern FIT Support:** SHA-256 / SHA-384, GZIP / LZMA / ZSTD / LZ4, `CONFIG_SYS_BOOTM_LEN=64 MiB`, and mandatory `iminfo` integrity check before NAND erase.
-* **Outputs:**
-  * `build/u-boot.elf`
-  * `build/u-boot-mr7500-mbn.elf` (MBN v6 SHA-384 wrapped, `entry=0x4a400000`, `hash@0x4a500000`)
-  * `build/u-boot-mr7500-ramboot.itb` (AArch64 kernel-type FIT for safe RAM-booting)
+* **FIT RAM-boot Address:** Load/Entry **`0x42000000`** (avoids collision with running stock `0_APPSBL` relocated at `0x4A400000`), `u-boot.bin` payload (`780,724 B`).
+* **ARM64 MMU + I/D-Cache + XPU TZ Carveout:** Exactly 1 `no-map` region (`memory@4a600000`, `tz`, 4 MiB); `q6_region` sized to `0x3700000`; `board_late_init()` LMB buffers scaled cleanly for `512 MiB` RAM (`loadaddr=48000000`, `ramdisk_addr_r=46000000`, `fdt_addr_r=4e400000`).
+* **MDIO C22 + C45 (`mdio@90000`):** Verified live after removing duplicate `reset-gpios` request in `mdio-ipq4019.c` and calling `dm_mdio_reset(mdio)` in `misc_init_r()` (`reset-delay-us = <10000>`, `reset-post-delay-us = <50000>`):
+  * QCA8075 (`0`): `0x004dd0b1` (`2=0x4d`, `3=0xd0b1`)
+  * AQR114C (`8`): `0x31c31c22` (`1.2=0x31c3`, `1.3=0x1c22`); CLI parses devad as hex (`0x1e.0x20`, not `30.0x20`).
+  * `aq_phy_restart` toggles GPIO 77 (`soc77`) cleanly and reads `PHYID=0x31c31c22, MMD30:0x0020=0x0000` (expected immediately after hard reset prior to FW upload).
+* **USB 3.0 / DWC3 xHCI (`usb@8a00000`):** Verified live with `qcom,select-utmi-as-pipe-clk;`, `usb0_master_clk_src` (`133.33 MHz` via `GPLL0`), `usb0_mock_utmi_clk_src` (`24 MHz` via `XO`), non-polled `GCC_USB0_PIPE_CLK`, and `usb0_pipe_clk_src` (`0x3e048` bits `[9:8]`) muxed to `P_XO` (`2 << 8`). `usb start` enumerates `Bus usb@8a00000: 1 USB Device(s) found` cleanly with zero `-110` timeout.
+* **LEDs, Buttons & SMEM:** `led-state` GPIO pinmux (`system-blue on`, `usb-blue/system-red/system-green off`), `button list` (`wps`/`reset off`), `smeminfo` v4 (20 partitions).
+* **RFC 7440 Windowed TFTP, Recovery & `devinfo`:** `TFTP_WINDOWSIZE=4`, `TFTP_BLOCKSIZE=1468`, `tftpsrv`, `wget`, USB mass storage/Ethernet, interactive `bootmenu`, `devinfo`.
 
-## 3. Mandatory 3-Item Stage 2B / 3 Gate (Before Replacing `0:APPSBL` in Flash)
+## 3. Latest Verified Artifacts (`2026-12-29`)
 
-> [!CAUTION]
-> **Do NOT flash `0:APPSBL` (`mtd7`) with Stage 2A.** All 3 gates below must be completed and UART-verified first:
+* `build/u-boot-mr7500-ramboot.itb`: `f14bc2899498965d443fa5579288afcf2ad7fe721a1eb6510394806c7cc29d4d` (`780,724 B`)
+* `build/u-boot-mr7500-mbn.elf`: `b894df44dde1313a9455c7aaec1512f8b37006aaa5f27ffe7d77adc6fe9b7929`
+* `build/u-boot.elf`: `bded5f5034a74c56056b8dd73d13c04410a2f6abd97e37c77bf1b2e1b76c3241`
 
-1. **Port `qcom_qpic_nand` driver** (`QPIC v1.5.20` @ `0x079b0000` + `BAM` @ `0x07984000`, 3 FIFOs × 64 descs, BCH4 `0x210` codeword) for NAND boot, `devinfo` flash reads, and persistent `u_env`/`s_env` `saveenv`.
-2. **Port `ipq6018_ppe_edma` driver** (`PPE` @ `0x3a000000` + `EDMA v1` @ `0x3ab00000` + `UNIPHY0/1` calibration + `QCA8075` PSGMII switch init) for native RJ45 recovery without a USB Ethernet dongle.
-3. **Verify `0_QSEE` (`TZ.WNS.5.1-00127`) AArch32 vs. AArch64 handoff** (`PH[6]` @ `0x086020a8..0x086020b4` sets `SCR_EL3=0x25` / `SPSR_EL3=0x1d3` on cold boot; `EL1h` `0x1c5` exists at `0x08601164`).
+## 4. Mandatory 3-Item Stage 2B / 3 Gate (Before Replacing `0:APPSBL` in Flash)
 
-## 4. Building & Safe RAM-Boot Test (DO NOT RUN WITHOUT APPROVAL)
+1. **Port `qcom_qpic_nand` driver** (`QPIC v1.5.20` @ `0x079b0000` + `BAM` @ `0x07984000`, BCH4 `0x210` codeword) for NAND boot, `devinfo` flash reads, and persistent `u_env`/`s_env` `saveenv`.
+2. **Port `ipq6018_ppe_edma` driver** (`PPE` @ `0x3a000000` + `EDMA v1` @ `0x3ab00000` + `UNIPHY0/1` + `QCA8075` PSGMII) for native RJ45 recovery.
+3. **Verify `0_QSEE` (`TZ.WNS.5.1-00127`) AArch32 vs. AArch64 cold-boot handoff** (`PH[6]` @ `0x086020a8..0x086020b4`).
+
+## 5. Building & Safe Volatile RAM-Boot Test
 
 ```bash
 bash uboot/scripts/build_uboot.sh
 ```
 
-From the stock U-Boot prompt (after interrupting autoboot over UART `115200 8N1`):
+> **Stock CBT U-Boot note:** Stock U-Boot uses `tftp` (not `tftpboot`) and takes ~15–22s after interrupting `Hit any key` while loading AQR114C IRAM before displaying `IPQ6018# `.
+
 ```text
 setenv serverip <TFTP_HOST_IP>
 setenv ipaddr 192.168.1.91
-tftpboot 0x44000000 u-boot-mr7500-ramboot.itb
+tftp 0x44000000 u-boot-mr7500-ramboot.itb
 bootm 0x44000000
 ```

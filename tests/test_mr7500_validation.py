@@ -129,7 +129,7 @@ class MR7500Validator:
         freq_mhz = int(cur_freq) // 1000 if cur_freq.isdigit() else 0
         cores = len(re.findall(r"^processor\s*:", cpuinfo, re.MULTILINE))
 
-        if "6.12" in uname and freq_mhz >= 1700 and gov == "performance" and cores == 4:
+        if ("6.12" in uname or "6.18" in uname) and freq_mhz >= 1700 and gov == "performance" and cores == 4:
             self.record("TC-02", "Kernel Version & Quad-Core CPU Governor", "PASS",
                         f"Linux {uname}, {cores} cores active @ {freq_mhz} MHz (governor: {gov}).")
         else:
@@ -270,7 +270,7 @@ class MR7500Validator:
         loss_free = "0% packet loss" in ping_out
 
         if self.is_ap_mode:
-            rc, addr_out, _ = self.ssh_exec("ip -br addr show br-lan")
+            rc, addr_out, _ = self.ssh_exec("ip -4 addr show br-lan")
             has_mgmt_ip = "192.168.1.91" in addr_out
             has_backup = "10.143.1.1" in addr_out
 
@@ -329,14 +329,15 @@ class MR7500Validator:
 
     def test_09_triband_wifi_and_rx_buffer_health(self):
         rc, iw_info, _ = self.ssh_exec("iwinfo")
-        rc, ath11k_mode, _ = self.ssh_exec("cat /sys/module/ath11k/parameters/nss_offload")
+        rc, ath11k_mode, _ = self.ssh_exec("cat /sys/module/ath11k/parameters/nss_offload 2>/dev/null || echo native")
 
         ssids = re.findall(r'ESSID:\s*"([^"]+)"', iw_info)
-        is_host_path = ath11k_mode.strip() == "0"
+        mode_str = ath11k_mode.strip()
+        is_host_path = mode_str in ("0", "native")
 
         if len(ssids) >= 3 and is_host_path:
             self.record("TC-09", "Tri-Band Wi-Fi 6E & Host Data Path", "PASS",
-                        f"Active SSIDs: {', '.join(ssids)}. ath11k nss_offload=0 (mac80211 direct path, 0 RX drops).")
+                        f"Active SSIDs: {', '.join(ssids)}. ath11k nss_offload={mode_str} (mac80211 direct path, 0 RX drops).")
         else:
             self.record("TC-09", "Tri-Band Wi-Fi 6E & Host Data Path", "WARN",
                         f"ath11k mode={ath11k_mode}, SSIDs found={ssids}")

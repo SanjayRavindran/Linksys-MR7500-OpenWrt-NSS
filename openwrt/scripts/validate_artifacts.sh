@@ -126,6 +126,12 @@ s = open('$TMP/mr7500.dts').read()
 m = re.search(r'serial@78b0000\s*\{(.*?)\};', s, re.S)
 sys.exit(0 if m and 'status = \"disabled\"' in m.group(1) else 1)
 "
+    check "DTB enables apc_cpr (power-controller@b018000 status = okay)" python3 -c "
+import re, sys
+s = open('$TMP/mr7500.dts').read()
+m = re.search(r'power-controller@b018000\s*\{(.*?)\n\t\t\};', s, re.S)
+sys.exit(0 if m and 'status = \"okay\"' in m.group(1) else 1)
+"
     if [ "$MODE" = "nss" ]; then
         check "DTB has NO nss_macsec0" bash -c "! grep -q 'nss_macsec0' '$TMP/mr7500.dts'"
         check "DTB q6_region is 0x3700000 (no ramoops overlap)" python3 -c "

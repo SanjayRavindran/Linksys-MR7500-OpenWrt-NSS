@@ -411,6 +411,11 @@
 	};
 };
 
+/* Re-enable CPRv4 after ipq6018-512m.dtsi re-includes ipq6018.dtsi */
+&apc_cpr {
+	status = "okay";
+};
+
 &blsp1_uart3 {
 	pinctrl-0 = <&serial_3_pins>;
 	pinctrl-names = "default";
