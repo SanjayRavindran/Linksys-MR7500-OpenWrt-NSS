@@ -128,6 +128,13 @@ sys.exit(0 if m and 'status = \"disabled\"' in m.group(1) else 1)
 "
     if [ "$MODE" = "nss" ]; then
         check "DTB has NO nss_macsec0" bash -c "! grep -q 'nss_macsec0' '$TMP/mr7500.dts'"
+        check "DTB q6_region is 0x3700000 (no ramoops overlap)" python3 -c "
+import re, sys
+s = open('$TMP/mr7500.dts').read()
+m = re.search(r'memory@4ab00000\s*\{(.*?)\};', s, re.S)
+sys.exit(0 if m and '0x3700000' in m.group(1) and '0x5500000' not in m.group(1) else 1)
+"
+        check "module ramoops.ko present in rootfs" test -n "$(find "$TMP/sq/lib/modules" -name 'ramoops.ko' -type f 2>/dev/null | head -n 1)"
     fi
 fi
 

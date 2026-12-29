@@ -9,9 +9,20 @@ dynamically via clk_register(); placeholder fixed-clocks in DTS caused
 at 0 Hz. Restore .name fallbacks matching Linux 6.12 so GCC resolves the
 SSDK-registered UNIPHY clocks directly.
 
+Also mark gcc_sleep_clk_src as CLK_IS_CRITICAL so dwc3_qcom_remove()
+does not trigger a clk_branch_toggle() WARNING during reboot.
+
 ---
 --- a/drivers/clk/qcom/gcc-ipq6018.c
 +++ b/drivers/clk/qcom/gcc-ipq6018.c
+@@ -446,6 +446,7 @@
+ 				.fw_name = "sleep_clk",
+ 			},
+ 			.num_parents = 1,
++			.flags = CLK_IS_CRITICAL,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
 @@ -536,10 +536,10 @@
  static const struct clk_parent_data
  gcc_xo_uniphy0_rx_tx_uniphy1_rx_tx_ubi32_bias[] = {

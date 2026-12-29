@@ -1,4 +1,4 @@
-From ce6f5a304f8773ff28fce0c2ecc0220c61bf5b51 Mon Sep 17 00:00:00 2001
+From f69ae4fe28f41ff37372a6b54be105a427adb278 Mon Sep 17 00:00:00 2001
 From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
 Date: Tue, 29 Dec 2026 10:51:07 +0000
 Subject: [PATCH] ipq6018: linksys mr7500: add Stage 2A upstream U-Boot
@@ -13,23 +13,23 @@ Subject: [PATCH] ipq6018: linksys mr7500: add Stage 2A upstream U-Boot
   devinfo, aq_phy_restart, Reset/WPS buttons, RGB LEDs, and stock-compatible
   dual-boot + recovery env (windowed TFTP, tftpsrv, wget, USB, bootmenu).
 ---
- .../dts/ipq6018-linksys-mr7500-u-boot.dtsi    |  61 ++++
- arch/arm/mach-snapdragon/board.c              |  17 +-
+ .../dts/ipq6018-linksys-mr7500-u-boot.dtsi    |  62 ++++
+ arch/arm/mach-snapdragon/board.c              |  31 +-
  board/qualcomm/mr7500/Makefile                |   2 +
  board/qualcomm/mr7500/mr7500.c                | 340 ++++++++++++++++++
  board/qualcomm/mr7500/mr7500.env              |  40 +++
- configs/linksys_mr7500_defconfig              | 125 +++++++
+ configs/linksys_mr7500_defconfig              | 127 +++++++
  drivers/clk/qcom/Kconfig                      |   7 +
  drivers/clk/qcom/Makefile                     |   1 +
  drivers/clk/qcom/clock-ipq6018.c              | 112 ++++++
- drivers/net/mdio-ipq4019.c                    | 122 ++++---
+ drivers/net/mdio-ipq4019.c                    | 146 +++++---
  drivers/net/phy/aquantia.c                    |  14 +
  drivers/phy/qcom/phy-qcom-qusb2.c             |  26 ++
  drivers/pinctrl/qcom/Kconfig                  |   8 +
  drivers/pinctrl/qcom/Makefile                 |   1 +
  drivers/pinctrl/qcom/pinctrl-ipq6018.c        | 127 +++++++
  .../src/arm64/qcom/ipq6018-linksys-mr7500.dts | 210 +++++++++++
- 16 files changed, 1157 insertions(+), 56 deletions(-)
+ 16 files changed, 1192 insertions(+), 62 deletions(-)
  create mode 100644 arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
  create mode 100644 board/qualcomm/mr7500/Makefile
  create mode 100644 board/qualcomm/mr7500/mr7500.c
@@ -41,10 +41,10 @@ Subject: [PATCH] ipq6018: linksys mr7500: add Stage 2A upstream U-Boot
 
 diff --git a/arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi b/arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
 new file mode 100644
-index 00000000..ea1407fc
+index 00000000..4c154f02
 --- /dev/null
 +++ b/arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,62 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * U-Boot specific additions for Linksys MR7500 (IPQ6018) Stage 2A.
@@ -92,6 +92,7 @@ index 00000000..ea1407fc
 +};
 +
 +&q6_region {
++	reg = <0x0 0x4ab00000 0x0 0x3700000>;
 +	/delete-property/ no-map;
 +};
 +
@@ -107,10 +108,35 @@ index 00000000..ea1407fc
 +	bootph-all;
 +};
 diff --git a/arch/arm/mach-snapdragon/board.c b/arch/arm/mach-snapdragon/board.c
-index 35735f15..7e81c864 100644
+index 35735f15..894a79f1 100644
 --- a/arch/arm/mach-snapdragon/board.c
 +++ b/arch/arm/mach-snapdragon/board.c
-@@ -670,17 +670,21 @@ static void carve_out_reserved_memory(void)
+@@ -526,15 +526,19 @@ int board_late_init(void)
+ 	phys_addr_t addr;
+ 	struct fdt_header *fdt_blob = (struct fdt_header *)gd->fdt_blob;
+ 
+-	/* We need to be fairly conservative here as we support boards with just 1G of TOTAL RAM */
+-	status |= !lmb_alloc(SZ_128M, &addr) ?
++	/* Scale LMB runtime buffers for 512 MiB boards (e.g. Linksys MR7500) */
++	phys_size_t kern_sz = (gd->ram_size && gd->ram_size <= SZ_512M) ? SZ_32M : SZ_128M;
++	phys_size_t rd_sz = (gd->ram_size && gd->ram_size <= SZ_512M) ? SZ_32M : SZ_128M;
++	phys_size_t comp_sz = (gd->ram_size && gd->ram_size <= SZ_512M) ? SZ_32M : KERNEL_COMP_SIZE;
++
++	status |= !lmb_alloc(kern_sz, &addr) ?
+ 		env_set_hex("loadaddr", addr) : 1;
+ 	status |= env_set_hex("kernel_addr_r", addr);
+-	status |= !lmb_alloc(SZ_128M, &addr) ?
++	status |= !lmb_alloc(rd_sz, &addr) ?
+ 		env_set_hex("ramdisk_addr_r", addr) : 1;
+-	status |= !lmb_alloc(KERNEL_COMP_SIZE, &addr) ?
++	status |= !lmb_alloc(comp_sz, &addr) ?
+ 		env_set_hex("kernel_comp_addr_r", addr) : 1;
+-	status |= env_set_hex("kernel_comp_size", KERNEL_COMP_SIZE);
++	status |= env_set_hex("kernel_comp_size", comp_sz);
+ 	status |= !lmb_alloc(SZ_4M, &addr) ?
+ 		env_set_hex("scriptaddr", addr) : 1;
+ 	status |= !lmb_alloc(SZ_4M, &addr) ?
+@@ -670,17 +674,21 @@ static void carve_out_reserved_memory(void)
  		 */
  		ptr = fdt_getprop(gd->fdt_blob, rmem, "reg", &len);
  		if (ptr) {
@@ -137,7 +163,7 @@ index 35735f15..7e81c864 100644
  	qsort(res, count, sizeof(struct fdt_resource), fdt_cmp_res);
  
  	/* Now set the right attributes for them. Often a lot of the regions are tightly packed together
-@@ -746,7 +750,8 @@ void enable_caches(void)
+@@ -746,7 +754,8 @@ void enable_caches(void)
  	gd->arch.tlb_size = tlb_size;
  
  	/* We do the carveouts only for QCS404, for now. */
@@ -157,7 +183,7 @@ index 00000000..27dede6a
 +obj-y := mr7500.o
 diff --git a/board/qualcomm/mr7500/mr7500.c b/board/qualcomm/mr7500/mr7500.c
 new file mode 100644
-index 00000000..5cd8866a
+index 00000000..c726a0e8
 --- /dev/null
 +++ b/board/qualcomm/mr7500/mr7500.c
 @@ -0,0 +1,340 @@
@@ -230,7 +256,7 @@ index 00000000..5cd8866a
 +	char name[16];
 +	int ret;
 +
-+	snprintf(name, sizeof(name), "gpio%u", pin);
++	snprintf(name, sizeof(name), "soc%u", pin);
 +	ret = dm_gpio_lookup_name(name, &desc);
 +	if (ret)
 +		return ret;
@@ -549,10 +575,10 @@ index 00000000..49e0ca9c
 +bootmenu_9=Show SMEM table + restart AQR114C + shell=smeminfo; aq_phy_restart; echo "Shell ready"
 diff --git a/configs/linksys_mr7500_defconfig b/configs/linksys_mr7500_defconfig
 new file mode 100644
-index 00000000..d076c360
+index 00000000..01346a48
 --- /dev/null
 +++ b/configs/linksys_mr7500_defconfig
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,127 @@
 +CONFIG_ARM=y
 +CONFIG_SKIP_LOWLEVEL_INIT=y
 +CONFIG_POSITION_INDEPENDENT=y
@@ -657,6 +683,7 @@ index 00000000..d076c360
 +CONFIG_USB_XHCI_HCD=y
 +CONFIG_USB_XHCI_DWC3=y
 +CONFIG_USB_DWC3=y
++CONFIG_MISC=y
 +CONFIG_USB_DWC3_GENERIC=y
 +CONFIG_PHY=y
 +CONFIG_PHY_QCOM_QUSB2=y
@@ -678,6 +705,7 @@ index 00000000..d076c360
 +# CONFIG_DISPLAY_CPUINFO is not set
 +CONFIG_SYS_CONFIG_NAME="qcom"
 +CONFIG_MISC_INIT_R=y
++# CONFIG_DM_USB_GADGET is not set
 diff --git a/drivers/clk/qcom/Kconfig b/drivers/clk/qcom/Kconfig
 index 9ad233c8..a145e997 100644
 --- a/drivers/clk/qcom/Kconfig
@@ -827,10 +855,10 @@ index 00000000..8b661e56
 +	.flags		= DM_FLAG_PRE_RELOC | DM_FLAG_DEFAULT_PD_CTRL_OFF,
 +};
 diff --git a/drivers/net/mdio-ipq4019.c b/drivers/net/mdio-ipq4019.c
-index c824c3da..f8dd2b36 100644
+index c824c3da..aa16f527 100644
 --- a/drivers/net/mdio-ipq4019.c
 +++ b/drivers/net/mdio-ipq4019.c
-@@ -1,16 +1,13 @@
+@@ -1,16 +1,15 @@
  // SPDX-License-Identifier: GPL-2.0+
  /*
 - * Qualcomm IPQ4019 MDIO driver
@@ -845,12 +873,14 @@ index c824c3da..f8dd2b36 100644
 + * C45 support aligned with Linux 6.18 drivers/net/mdio/mdio-ipq4019.c.
   */
  
++#include <asm/gpio.h>
  #include <asm/io.h>
 +#include <clk.h>
++#include <linux/delay.h>
  #include <dm.h>
  #include <errno.h>
  #include <linux/bitops.h>
-@@ -18,24 +15,28 @@
+@@ -18,24 +17,33 @@
  #include <miiphy.h>
  #include <phy.h>
  
@@ -863,6 +893,7 @@ index c824c3da..f8dd2b36 100644
 -#define MDIO_CMD_ACCESS_START       BIT(8)
 -#define MDIO_CMD_ACCESS_CODE_READ   0
 -#define MDIO_CMD_ACCESS_CODE_WRITE  1
+-
 +#define MDIO_MODE_REG			0x40
 +#define MDIO_ADDR_REG			0x44
 +#define MDIO_DATA_WRITE_REG		0x48
@@ -875,10 +906,14 @@ index c824c3da..f8dd2b36 100644
 +#define MDIO_CMD_ACCESS_CODE_C45_ADDR	0
 +#define MDIO_CMD_ACCESS_CODE_C45_WRITE	1
 +#define MDIO_CMD_ACCESS_CODE_C45_READ	2
- 
++
++#define MDIO_MODE_MDC_MODE		BIT(12)
  /* 0 = Clause 22, 1 = Clause 45 */
 -#define MDIO_MODE_BIT               BIT(8)
 +#define MDIO_MODE_BIT			BIT(8)
++#define MDIO_MODE_DIV_MASK		0xff
++#define MDIO_MODE_DIV_64		0x3f
++#define MDIO_MODE_DIV_256		0xff
  
 -#define IPQ4019_MDIO_TIMEOUT    10000
 -#define IPQ4019_MDIO_SLEEP      10
@@ -888,10 +923,11 @@ index c824c3da..f8dd2b36 100644
  struct ipq4019_mdio_priv {
  	phys_addr_t mdio_base;
 +	struct clk mdio_clk;
++	struct gpio_desc reset_gpio;
  };
  
  static int ipq4019_mdio_wait_busy(struct ipq4019_mdio_priv *priv)
-@@ -43,56 +44,73 @@ static int ipq4019_mdio_wait_busy(struct ipq4019_mdio_priv *priv)
+@@ -43,56 +51,73 @@ static int ipq4019_mdio_wait_busy(struct ipq4019_mdio_priv *priv)
  	unsigned int busy;
  
  	return readl_poll_sleep_timeout(priv->mdio_base + MDIO_CMD_REG, busy,
@@ -989,7 +1025,7 @@ index c824c3da..f8dd2b36 100644
  	if (ipq4019_mdio_wait_busy(priv))
  		return -ETIMEDOUT;
  
-@@ -121,7 +139,10 @@ static int ipq4019_mdio_probe(struct udevice *dev)
+@@ -121,25 +146,44 @@ static int ipq4019_mdio_probe(struct udevice *dev)
  	if (priv->mdio_base == FDT_ADDR_T_NONE)
  		return -EINVAL;
  
@@ -997,11 +1033,27 @@ index c824c3da..f8dd2b36 100644
 +	if (!clk_get_by_index(dev, 0, &priv->mdio_clk))
 +		clk_enable(&priv->mdio_clk);
 +
-+	/* Default to Clause 22 mode */
++	/* Optional shared MDIO/PHY reset GPIO (e.g. QCA8075 reset on GPIO 75) */
++	if (!gpio_request_by_name(dev, "reset-gpios", 0, &priv->reset_gpio,
++				  GPIOD_IS_OUT) &&
++	    dm_gpio_is_valid(&priv->reset_gpio)) {
++		dm_gpio_set_value(&priv->reset_gpio, 1);
++		mdelay(10);
++		dm_gpio_set_value(&priv->reset_gpio, 0);
++		mdelay(20);
++	}
++
++	/* Default to Clause 22 mode and ~1.56 MHz MDC (div 64 from 100 MHz AHB) */
  	data = readl(priv->mdio_base + MDIO_MODE_REG);
  	data &= ~MDIO_MODE_BIT;
++	if ((data & MDIO_MODE_DIV_MASK) == 0 ||
++	    (data & MDIO_MODE_DIV_MASK) == MDIO_MODE_DIV_256) {
++		data &= ~MDIO_MODE_DIV_MASK;
++		data |= MDIO_MODE_DIV_64;
++	}
  	writel(data, priv->mdio_base + MDIO_MODE_REG);
-@@ -130,16 +151,17 @@ static int ipq4019_mdio_probe(struct udevice *dev)
+ 
+ 	return 0;
  }
  
  static const struct udevice_id ipq4019_mdio_ids[] = {
