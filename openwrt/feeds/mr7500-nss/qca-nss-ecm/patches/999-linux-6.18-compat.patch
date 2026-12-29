@@ -1,0 +1,32 @@
+--- a/Makefile
++++ b/Makefile
+@@ -548,3 +548,5 @@
+ ccflags-y += -Wno-missing-prototypes -Wno-missing-declarations
+ 
+ obj ?= .
++
++ccflags-y += $(EXTRA_CFLAGS) -Wno-missing-prototypes -Wno-missing-declarations
+--- a/ecm_db/ecm_db_timer.c
++++ b/ecm_db/ecm_db_timer.c
+@@ -521,5 +521,9 @@
+ 	 * as we would wait for the callback to finish and it would wait
+ 	 * indefinately for the lock to be released!
+ 	 */
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0))
++	timer_delete_sync(&ecm_db_timer);
++#else
+ 	del_timer_sync(&ecm_db_timer);
+-}
++#endif
++}
+--- a/ecm_interface.c
++++ b/ecm_interface.c
+@@ -3763,7 +3763,7 @@
+ 	 * PPP - but what is the channel type?
+ 	 * First: If this is multi-link then we do not support it
+ 	 */
+-	if (__ppp_is_multilink(dev) > 0) {
++	if (ppp_is_multilink(dev) > 0) {
+ 		DEBUG_TRACE("%px: Net device: %px is MULTILINK PPP - Unknown to the ECM\n", feci, dev);
+ 		type_info.unknown.os_specific_ident = dev_interface_num;
+ 

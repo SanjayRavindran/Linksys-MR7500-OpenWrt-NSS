@@ -1,0 +1,1466 @@
+From 18d68aecbfda2603c69bd7da7780f054869b6249 Mon Sep 17 00:00:00 2001
+From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
+Date: Tue, 29 Dec 2026 10:51:07 +0000
+Subject: [PATCH] ipq6018: linksys mr7500: add Stage 2A upstream U-Boot
+ v2026.10 support
+
+- Add IPQ6018 GCC clocks/resets (UART3, QPIC, MDIO, USB0, PRNG) and TLMM pinctrl.
+- Add Clause 45 support and qcom,ipq6018-mdio compatible to mdio-ipq4019.c.
+- Add AQR114C (0x31c31c22) PHY driver entry in aquantia.c.
+- Add IPQ6018 QUSB2 init table/cfg in phy-qcom-qusb2.c.
+- Enable TZ-only XPU carveout (memory@4a600000) in mach-snapdragon/board.c.
+- Add board/qualcomm/mr7500/{Makefile,mr7500.c,mr7500.env} with smeminfo,
+  devinfo, aq_phy_restart, Reset/WPS buttons, RGB LEDs, and stock-compatible
+  dual-boot + recovery env (windowed TFTP, tftpsrv, wget, USB, bootmenu).
+---
+ .../dts/ipq6018-linksys-mr7500-u-boot.dtsi    |  61 ++++
+ arch/arm/mach-snapdragon/board.c              |  17 +-
+ board/qualcomm/mr7500/Makefile                |   2 +
+ board/qualcomm/mr7500/mr7500.c                | 339 ++++++++++++++++++
+ board/qualcomm/mr7500/mr7500.env              |  40 +++
+ configs/linksys_mr7500_defconfig              | 125 +++++++
+ drivers/clk/qcom/Kconfig                      |   7 +
+ drivers/clk/qcom/Makefile                     |   1 +
+ drivers/clk/qcom/clock-ipq6018.c              | 112 ++++++
+ drivers/net/mdio-ipq4019.c                    | 122 ++++---
+ drivers/net/phy/aquantia.c                    |  14 +
+ drivers/phy/qcom/phy-qcom-qusb2.c             |  26 ++
+ drivers/pinctrl/qcom/Kconfig                  |   8 +
+ drivers/pinctrl/qcom/Makefile                 |   1 +
+ drivers/pinctrl/qcom/pinctrl-ipq6018.c        | 127 +++++++
+ .../src/arm64/qcom/ipq6018-linksys-mr7500.dts | 197 ++++++++++
+ 16 files changed, 1143 insertions(+), 56 deletions(-)
+ create mode 100644 arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
+ create mode 100644 board/qualcomm/mr7500/Makefile
+ create mode 100644 board/qualcomm/mr7500/mr7500.c
+ create mode 100644 board/qualcomm/mr7500/mr7500.env
+ create mode 100644 configs/linksys_mr7500_defconfig
+ create mode 100644 drivers/clk/qcom/clock-ipq6018.c
+ create mode 100644 drivers/pinctrl/qcom/pinctrl-ipq6018.c
+ create mode 100644 dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
+
+diff --git a/arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi b/arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
+new file mode 100644
+index 00000000..ea1407fc
+--- /dev/null
++++ b/arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
+@@ -0,0 +1,61 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * U-Boot specific additions for Linksys MR7500 (IPQ6018) Stage 2A.
++ *
++ * CRITICAL XPU SAFETY:
++ *   In U-Boot's own runtime page tables, carve_out_reserved_memory() marks
++ *   every no-map node >= DRAM start (0x40000000) as PTE_TYPE_FAULT (2 MiB
++ *   aligned). Only tz: memory@4a600000 (0x4a600000..0x4aa00000, 4 MiB) keeps
++ *   no-map here so speculative prefetches cannot fault TrustZone XPU while
++ *   U-Boot (0x4a400000) and SMEM (0x4aa00000) remain accessible.
++ *   (Linux uses its own FIT DTB with the full NSS/Q6/ramoops reservation map.)
++ */
++
++/ {
++	soc@0 {
++		restart@4ab000 {
++			compatible = "qcom,pshold";
++			reg = <0x0 0x004ab000 0x0 0x4>;
++		};
++	};
++
++	reserved-memory {
++		bootloader@4a100000 {
++			/delete-property/ no-map;
++		};
++
++		sbl@4a500000 {
++			/delete-property/ no-map;
++		};
++
++		memory@4a600000 {
++			no-map;
++			reg = <0x0 0x4a600000 0x0 0x00400000>;
++		};
++	};
++};
++
++&rpm_msg_ram {
++	/delete-property/ no-map;
++};
++
++&smem_region {
++	bootph-all;
++	/delete-property/ no-map;
++};
++
++&q6_region {
++	/delete-property/ no-map;
++};
++
++&gcc {
++	bootph-all;
++};
++
++&tlmm {
++	bootph-all;
++};
++
++&blsp1_uart3 {
++	bootph-all;
++};
+diff --git a/arch/arm/mach-snapdragon/board.c b/arch/arm/mach-snapdragon/board.c
+index 35735f15..7e81c864 100644
+--- a/arch/arm/mach-snapdragon/board.c
++++ b/arch/arm/mach-snapdragon/board.c
+@@ -670,17 +670,21 @@ static void carve_out_reserved_memory(void)
+ 		 */
+ 		ptr = fdt_getprop(gd->fdt_blob, rmem, "reg", &len);
+ 		if (ptr) {
+-			/* Qualcomm devices use #address/size-cells = <2> but all reserved regions are within
+-			 * the 32-bit address space. So we can cheat here for speed.
+-			 */
+-			res[i].start = fdt32_to_cpu(ptr[1]);
+-			res[i].end = res[i].start + fdt32_to_cpu(ptr[3]);
++			phys_addr_t rstart = fdt32_to_cpu(ptr[1]);
++			phys_addr_t rend = rstart + fdt32_to_cpu(ptr[3]);
++			/* Skip regions outside DRAM (e.g. RPM msg RAM) */
++			if (rstart < gd->dram[0].start)
++				continue;
++			res[i].start = rstart;
++			res[i].end = rend;
+ 			i++;
+ 		}
+ 	}
+ 
+ 	/* Sort the reserved memory regions by address */
+ 	count = i;
++	if (!count)
++		return;
+ 	qsort(res, count, sizeof(struct fdt_resource), fdt_cmp_res);
+ 
+ 	/* Now set the right attributes for them. Often a lot of the regions are tightly packed together
+@@ -746,7 +750,8 @@ void enable_caches(void)
+ 	gd->arch.tlb_size = tlb_size;
+ 
+ 	/* We do the carveouts only for QCS404, for now. */
+-	if (fdt_node_check_compatible(gd->fdt_blob, 0, "qcom,qcs404") == 0) {
++	if (fdt_node_check_compatible(gd->fdt_blob, 0, "qcom,qcs404") == 0 ||
++	    fdt_node_check_compatible(gd->fdt_blob, 0, "qcom,ipq6018") == 0) {
+ 		carveout_start = get_timer(0);
+ 		/* Takes ~20-50ms on SDM845 */
+ 		carve_out_reserved_memory();
+diff --git a/board/qualcomm/mr7500/Makefile b/board/qualcomm/mr7500/Makefile
+new file mode 100644
+index 00000000..27dede6a
+--- /dev/null
++++ b/board/qualcomm/mr7500/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0+
++obj-y := mr7500.o
+diff --git a/board/qualcomm/mr7500/mr7500.c b/board/qualcomm/mr7500/mr7500.c
+new file mode 100644
+index 00000000..0ebf98df
+--- /dev/null
++++ b/board/qualcomm/mr7500/mr7500.c
+@@ -0,0 +1,339 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Linksys MR7500 (Hydra Pro 6E, IPQ6018) Stage 2A board support.
++ *
++ * Provides stock Linksys parity commands (smeminfo, devinfo, aq_phy_restart)
++ * plus hardware button (Reset GPIO 56, WPS GPIO 37) and RGB LED handling.
++ */
++
++#include <asm/gpio.h>
++#include <button.h>
++#include <command.h>
++#include <dm.h>
++#include <dm/uclass.h>
++#include <env.h>
++#include <led.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/sizes.h>
++#include <linux/string.h>
++#include <miiphy.h>
++#include <smem.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#define SMEM_AARM_PARTITION_TABLE	9
++#define SMEM_FLASH_PART_MAGIC1		0x55ee73aa
++#define SMEM_FLASH_PART_MAGIC2		0xe35ebddb
++#define SMEM_PTABLE_MAX_PARTS		48
++#define SMEM_PART_NAME_SIZE		16
++#define MR7500_NAND_ERASE_SZ		SZ_128K
++
++#define MR7500_GPIO_USB_VBUS_N		25
++#define MR7500_GPIO_BT_RESET_N		34
++#define MR7500_GPIO_AQR_RESET_N		77
++
++#define MR7500_DEVINFO_BUF_SZ		4096
++
++struct mr7500_smem_pentry {
++	char name[SMEM_PART_NAME_SIZE];
++	__le32 offset;
++	__le32 length;
++	u8 attr;
++} __packed __aligned(4);
++
++struct mr7500_smem_ptable {
++	__le32 magic1;
++	__le32 magic2;
++	__le32 version;
++	__le32 numparts;
++	struct mr7500_smem_pentry pentry[SMEM_PTABLE_MAX_PARTS];
++} __packed __aligned(4);
++
++static char devinfo_buf[MR7500_DEVINFO_BUF_SZ];
++static size_t devinfo_len;
++
++static void mr7500_set_led(const char *label, enum led_state_t state)
++{
++	struct udevice *dev;
++
++	if (!led_get_by_label(label, &dev))
++		led_set_state(dev, state);
++}
++
++static int mr7500_gpio_out(unsigned int pin, int value, const char *label)
++{
++	struct gpio_desc desc;
++	char name[16];
++	int ret;
++
++	snprintf(name, sizeof(name), "gpio%u", pin);
++	ret = dm_gpio_lookup_name(name, &desc);
++	if (ret)
++		return ret;
++	ret = dm_gpio_request(&desc, label);
++	if (ret && ret != -EBUSY)
++		return ret;
++	ret = dm_gpio_set_dir_flags(&desc, GPIOD_IS_OUT);
++	if (!ret)
++		ret = dm_gpio_set_value(&desc, value);
++	return ret;
++}
++
++void qcom_board_init(void)
++{
++	/* Hold CSR8811 Bluetooth in reset (GPIO 34 low) */
++	mr7500_gpio_out(MR7500_GPIO_BT_RESET_N, 0, "bt-reset");
++	/* Enable USB 3.0 VBUS power (GPIO 25 active-low -> low) */
++	mr7500_gpio_out(MR7500_GPIO_USB_VBUS_N, 0, "usb-vbus");
++}
++
++int misc_init_r(void)
++{
++	struct udevice *btn;
++	int reset_pressed = 0;
++	int wps_pressed = 0;
++
++	/* Default LED: solid blue */
++	mr7500_set_led("system-red", LEDST_OFF);
++	mr7500_set_led("system-green", LEDST_OFF);
++	mr7500_set_led("system-blue", LEDST_ON);
++
++	if (!button_get_by_label("reset", &btn) &&
++	    button_get_state(btn) == BUTTON_ON)
++		reset_pressed = 1;
++
++	if (!button_get_by_label("wps", &btn) &&
++	    button_get_state(btn) == BUTTON_ON)
++		wps_pressed = 1;
++
++	if (reset_pressed) {
++		mr7500_set_led("system-blue", LEDST_OFF);
++		mr7500_set_led("system-red", LEDST_ON);
++		mr7500_set_led("system-green", LEDST_ON);
++		printf("MR7500: RESET button held -> entering recovery menu\n");
++		env_set("mr7500_btn", "reset");
++	} else if (wps_pressed) {
++		const char *cur = env_get("boot_part");
++		const char *next = (cur && !strcmp(cur, "1")) ? "2" : "1";
++
++		mr7500_set_led("system-blue", LEDST_OFF);
++		mr7500_set_led("system-green", LEDST_ON);
++		env_set("boot_part", next);
++		env_set("mr7500_btn", "wps");
++		printf("MR7500: WPS button held -> swapped boot_part to %s\n", next);
++	} else {
++		env_set("mr7500_btn", "none");
++	}
++
++	return 0;
++}
++
++static int do_smeminfo(struct cmd_tbl *cmdtp, int flag, int argc,
++		       char *const argv[])
++{
++	struct mr7500_smem_ptable *pt;
++	struct udevice *smem_dev;
++	size_t size = 0;
++	u32 num, ver, i;
++	int gen_mtdparts = (argc > 1 && !strcmp(argv[1], "mtdparts"));
++	char mtd_buf[1024];
++	int pos = 0;
++
++	if (uclass_get_device(UCLASS_SMEM, 0, &smem_dev)) {
++		printf("smeminfo: no SMEM device found\n");
++		return CMD_RET_FAILURE;
++	}
++
++	pt = smem_get(smem_dev, -1, SMEM_AARM_PARTITION_TABLE, &size);
++	if (IS_ERR_OR_NULL(pt)) {
++		printf("smeminfo: SMEM item %d unavailable\n",
++		       SMEM_AARM_PARTITION_TABLE);
++		return CMD_RET_FAILURE;
++	}
++
++	if (le32_to_cpu(pt->magic1) != SMEM_FLASH_PART_MAGIC1 ||
++	    le32_to_cpu(pt->magic2) != SMEM_FLASH_PART_MAGIC2) {
++		printf("smeminfo: bad ptable magic 0x%08x 0x%08x\n",
++		       le32_to_cpu(pt->magic1), le32_to_cpu(pt->magic2));
++		return CMD_RET_FAILURE;
++	}
++
++	ver = le32_to_cpu(pt->version);
++	num = le32_to_cpu(pt->numparts);
++	if (num > SMEM_PTABLE_MAX_PARTS)
++		num = SMEM_PTABLE_MAX_PARTS;
++
++	printf("SMEM Partition Table: v%u, %u parts (len=%zu)\n", ver, num, size);
++	printf("  Idx  Name              StartBlk  SizeBlk   Offset      Size\n");
++
++	if (gen_mtdparts)
++		pos = snprintf(mtd_buf, sizeof(mtd_buf), "mtdparts=nand0:");
++
++	for (i = 0; i < num; i++) {
++		char pname[SMEM_PART_NAME_SIZE + 1];
++		u32 off_blk = le32_to_cpu(pt->pentry[i].offset);
++		u32 len_blk = le32_to_cpu(pt->pentry[i].length);
++		u64 off_b = (u64)off_blk * MR7500_NAND_ERASE_SZ;
++		u64 len_b = (u64)len_blk * MR7500_NAND_ERASE_SZ;
++
++		memcpy(pname, pt->pentry[i].name, SMEM_PART_NAME_SIZE);
++		pname[SMEM_PART_NAME_SIZE] = '\0';
++		printf("  %02u   %-16s  0x%04x    0x%04x    0x%08llx  0x%08llx\n",
++		       i, pname, off_blk, len_blk, off_b, len_b);
++
++		if (gen_mtdparts && pos < (int)sizeof(mtd_buf) - 48) {
++			pos += snprintf(mtd_buf + pos, sizeof(mtd_buf) - pos,
++					"%s0x%llx@0x%llx(%s)",
++					i ? "," : "", len_b, off_b, pname);
++		}
++	}
++
++	if (gen_mtdparts) {
++		env_set("mtdids", "nand0=nand0");
++		env_set("mtdparts", mtd_buf);
++		printf("Updated mtdparts env (%d bytes)\n", pos);
++	}
++
++	return CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(
++	smeminfo, 2, 1, do_smeminfo,
++	"print SMEM partition table (from 0:MIBIB)",
++	"          - dump all SMEM flash partitions\n"
++	"smeminfo mtdparts - generate and export mtdparts env"
++);
++
++static const char *devinfo_find(const char *key)
++{
++	size_t klen = strlen(key);
++	const char *p = devinfo_buf;
++	const char *end = devinfo_buf + devinfo_len;
++
++	while (p < end) {
++		size_t slen = strnlen(p, end - p);
++
++		if (slen > klen + 1 && !strncmp(p, key, klen) && p[klen] == '=')
++			return p + klen + 1;
++		p += slen + 1;
++	}
++	return NULL;
++}
++
++static int do_devinfo(struct cmd_tbl *cmdtp, int flag, int argc,
++		      char *const argv[])
++{
++	if (argc < 2)
++		return CMD_RET_USAGE;
++
++	if (!strcmp(argv[1], "load")) {
++		ulong addr;
++		size_t len = MR7500_DEVINFO_BUF_SZ;
++
++		if (argc < 3)
++			return CMD_RET_USAGE;
++		addr = hextoul(argv[2], NULL);
++		if (argc >= 4)
++			len = hextoul(argv[3], NULL);
++		if (len > MR7500_DEVINFO_BUF_SZ)
++			len = MR7500_DEVINFO_BUF_SZ;
++		memcpy(devinfo_buf, (const void *)addr, len);
++		devinfo_len = len;
++		printf("devinfo: loaded %zu bytes from 0x%lx\n", len, addr);
++		return CMD_RET_SUCCESS;
++	}
++
++	if (!devinfo_len) {
++		printf("devinfo: buffer empty (use 'devinfo load <addr> [len]')\n");
++		return CMD_RET_FAILURE;
++	}
++
++	if (!strcmp(argv[1], "show")) {
++		const char *p = devinfo_buf;
++		const char *end = devinfo_buf + devinfo_len;
++
++		while (p < end) {
++			size_t slen = strnlen(p, end - p);
++
++			if (slen && strchr(p, '='))
++				printf("%.*s\n", (int)slen, p);
++			p += slen + 1;
++		}
++		return CMD_RET_SUCCESS;
++	}
++
++	if (!strcmp(argv[1], "get") && argc >= 3) {
++		const char *val = devinfo_find(argv[2]);
++
++		if (!val) {
++			printf("devinfo: key '%s' not found\n", argv[2]);
++			return CMD_RET_FAILURE;
++		}
++		printf("%s\n", val);
++		env_set("devinfo_val", val);
++		return CMD_RET_SUCCESS;
++	}
++
++	if (!strcmp(argv[1], "apply")) {
++		const char *mac = devinfo_find("hw_mac_addr");
++		const char *ser = devinfo_find("serial_number");
++
++		if (mac) {
++			env_set("ethaddr", mac);
++			printf("devinfo: ethaddr=%s\n", mac);
++		}
++		if (ser) {
++			env_set("serial#", ser);
++			printf("devinfo: serial#=%s\n", ser);
++		}
++		return CMD_RET_SUCCESS;
++	}
++
++	return CMD_RET_USAGE;
++}
++
++U_BOOT_CMD(
++	devinfo, 4, 1, do_devinfo,
++	"parse Linksys devinfo buffer (MAC/serial/SKU)",
++	"load <addr> [len] - copy devinfo from RAM (Stage 2B adds NAND read)\n"
++	"devinfo show              - print all key=value entries\n"
++	"devinfo get <key>         - print key and store in $devinfo_val\n"
++	"devinfo apply             - apply hw_mac_addr/serial_number to env"
++);
++
++static int do_aq_phy_restart(struct cmd_tbl *cmdtp, int flag, int argc,
++			     char *const argv[])
++{
++	struct udevice *mdio;
++	int ret, id1, id2, fw;
++
++	printf("Restarting AQR114C (GPIO %u active-low)...\n",
++	       MR7500_GPIO_AQR_RESET_N);
++	ret = mr7500_gpio_out(MR7500_GPIO_AQR_RESET_N, 0, "aqr-reset");
++	if (ret) {
++		printf("aq_phy_restart: GPIO assert failed (%d)\n", ret);
++		return CMD_RET_FAILURE;
++	}
++	mdelay(100);
++	mr7500_gpio_out(MR7500_GPIO_AQR_RESET_N, 1, "aqr-reset");
++	mdelay(250);
++
++	if (!uclass_get_device_by_name(UCLASS_MDIO, "mdio@90000", &mdio)) {
++		id1 = dm_mdio_read(mdio, 8, MDIO_MMD_PMAPMD, 2);
++		id2 = dm_mdio_read(mdio, 8, MDIO_MMD_PMAPMD, 3);
++		fw = dm_mdio_read(mdio, 8, MDIO_MMD_VEND1, 0x0020);
++		printf("AQR114C MDIO@8: PHYID=0x%04x%04x, MMD30:0x0020=0x%04x\n",
++		       id1 & 0xffff, id2 & 0xffff, fw & 0xffff);
++	} else {
++		printf("AQR114C reset complete (mdio@90000 unavailable)\n");
++	}
++
++	return CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(
++	aq_phy_restart, 1, 0, do_aq_phy_restart,
++	"reset AQR114C 5GbE PHY (GPIO 77) and read C45 ID/FW status",
++	""
++);
+diff --git a/board/qualcomm/mr7500/mr7500.env b/board/qualcomm/mr7500/mr7500.env
+new file mode 100644
+index 00000000..49e0ca9c
+--- /dev/null
++++ b/board/qualcomm/mr7500/mr7500.env
+@@ -0,0 +1,40 @@
++baudrate=115200
++bootdelay=2
++bootargs=console=ttyMSM0,115200n8
++ipaddr=192.168.1.1
++serverip=192.168.1.254
++loadaddr=0x44000000
++fdt_high=0x48500000
++prikern=0xb80000
++altkern=0x5d80000
++kernsize=0x800000
++imgsize=0x5200000
++auto_recovery=yes
++boot_part=2
++bootlimit=3
++image=openwrt-qualcommax-ipq60xx-linksys_mr7500-squashfs-factory.bin
++partbootargs=init=/sbin/init rootfstype=squashfs ubi.mtd=rootfs root=mtd:squashfs rootwait
++partbootargs2=init=/sbin/init rootfstype=squashfs ubi.mtd=alt_rootfs root=mtd:squashfs rootwait
++bootpart1=setenv bootargs $partbootargs && nand read $loadaddr $prikern $kernsize && bootm $loadaddr
++bootpart2=setenv bootargs $partbootargs2 && nand read $loadaddr $altkern $kernsize && bootm $loadaddr
++slot_swap=if test "$boot_part" = "1"; then setenv boot_part 2; else setenv boot_part 1; fi; echo "boot_part=$boot_part"
++altbootcmd=run slot_swap && run bootcmd
++tftp_ramboot=tftpboot $loadaddr $image && iminfo $loadaddr && bootm $loadaddr
++tftpsrv_recover=echo "Waiting for TFTP PUT to $ipaddr (loadaddr=$loadaddr)..." && tftpsrv $loadaddr && iminfo $loadaddr && bootm $loadaddr
++http_ramboot=wget $loadaddr http://$serverip/$image && iminfo $loadaddr && bootm $loadaddr
++usb_ramboot=usb start && fatload usb 0:1 $loadaddr $image && iminfo $loadaddr && bootm $loadaddr
++tftp_flash_slot1=tftpboot $loadaddr $image && iminfo $loadaddr && nand erase $prikern $imgsize && nand write $loadaddr $prikern $filesize
++tftp_flash_slot2=tftpboot $loadaddr $image && iminfo $loadaddr && nand erase $altkern $imgsize && nand write $loadaddr $altkern $filesize
++flashimg=run tftp_flash_slot1
++flashimg2=run tftp_flash_slot2
++bootcmd=if test "$mr7500_btn" = "reset"; then bootmenu; elif test "$auto_recovery" = "no"; then echo "MR7500 Stage 2A (auto_recovery=no): opening bootmenu"; bootmenu; elif test "$boot_part" = "1"; then run bootpart1; else run bootpart2; fi
++bootmenu_0=Boot Slot 1 (primary kernel/rootfs)=run bootpart1
++bootmenu_1=Boot Slot 2 (alt_kernel/alt_rootfs)=run bootpart2
++bootmenu_2=Swap active slot (boot_part 1 <-> 2)=run slot_swap
++bootmenu_3=TFTP RAM-boot (pull from $serverip)=run tftp_ramboot
++bootmenu_4=TFTP Server push recovery (send to $ipaddr)=run tftpsrv_recover
++bootmenu_5=HTTP wget RAM-boot (http://$serverip/$image)=run http_ramboot
++bootmenu_6=USB FAT RAM-boot (usb 0:1 $image)=run usb_ramboot
++bootmenu_7=TFTP Flash Slot 1 (verified iminfo)=run tftp_flash_slot1
++bootmenu_8=TFTP Flash Slot 2 (verified iminfo)=run tftp_flash_slot2
++bootmenu_9=Show SMEM table + restart AQR114C + shell=smeminfo; aq_phy_restart; echo "Shell ready"
+diff --git a/configs/linksys_mr7500_defconfig b/configs/linksys_mr7500_defconfig
+new file mode 100644
+index 00000000..d076c360
+--- /dev/null
++++ b/configs/linksys_mr7500_defconfig
+@@ -0,0 +1,125 @@
++CONFIG_ARM=y
++CONFIG_SKIP_LOWLEVEL_INIT=y
++CONFIG_POSITION_INDEPENDENT=y
++CONFIG_SYS_INIT_SP_BSS_OFFSET=0x100000
++CONFIG_ARCH_SNAPDRAGON=y
++CONFIG_SYS_BOARD="mr7500"
++CONFIG_TEXT_BASE=0x4a400000
++CONFIG_NR_DRAM_BANKS=8
++CONFIG_DEFAULT_DEVICE_TREE="qcom/ipq6018-linksys-mr7500"
++CONFIG_SYS_LOAD_ADDR=0x44000000
++CONFIG_SYS_BOOTM_LEN=0x4000000
++CONFIG_DEBUG_UART_BASE=0x78b1000
++CONFIG_DEBUG_UART_CLOCK=1843200
++CONFIG_DEBUG_UART=y
++CONFIG_DEBUG_UART_ANNOUNCE=y
++CONFIG_REMAKE_ELF=y
++# CONFIG_EFI_LOADER is not set
++CONFIG_FIT=y
++CONFIG_FIT_VERBOSE=y
++CONFIG_GZIP=y
++CONFIG_LZMA=y
++CONFIG_ZSTD=y
++CONFIG_LZ4=y
++CONFIG_SHA256=y
++CONFIG_SHA384=y
++# CONFIG_BOOTSTD is not set
++CONFIG_OF_UPSTREAM=y
++CONFIG_OF_SEPARATE=y
++# CONFIG_OF_BOARD_SETUP is not set
++CONFIG_SYS_PBSIZE=1024
++CONFIG_DISPLAY_BOARDINFO_LATE=y
++CONFIG_BOARD_LATE_INIT=y
++CONFIG_HUSH_PARSER=y
++CONFIG_BOOTDELAY=2
++CONFIG_SYS_PROMPT="MR7500> "
++CONFIG_ENV_SOURCE_FILE="mr7500"
++CONFIG_BOOTCOUNT_LIMIT=y
++CONFIG_BOOTCOUNT_ENV=y
++CONFIG_CMD_MEMTEST=y
++CONFIG_CMD_MD5SUM=y
++CONFIG_CMD_SHA256=y
++CONFIG_CMD_CRC32=y
++CONFIG_CMD_BOOTMENU=y
++CONFIG_CMD_BOOTI=y
++CONFIG_CMD_BOOTELF=y
++CONFIG_CMD_LOADB=y
++CONFIG_CMD_LOADS=y
++CONFIG_CMD_SETEXPR=y
++CONFIG_CMD_ITEST=y
++CONFIG_CMD_GPIO=y
++CONFIG_CMD_CLK=y
++CONFIG_CMD_PINMUX=y
++CONFIG_CMD_CACHE=y
++CONFIG_CMD_MTD=y
++CONFIG_CMD_MTDPARTS=y
++CONFIG_CMD_UBI=y
++CONFIG_CMD_UBIFS=y
++CONFIG_CLK=y
++CONFIG_CLK_QCOM_IPQ6018=y
++CONFIG_MSM_GPIO=y
++CONFIG_PINCTRL=y
++CONFIG_PINCONF=y
++CONFIG_PINCTRL_QCOM_IPQ6018=y
++CONFIG_MSM_SERIAL=y
++CONFIG_SYSRESET=y
++CONFIG_SYSRESET_QCOM_PSHOLD=y
++CONFIG_SMEM=y
++CONFIG_MSM_SMEM=y
++CONFIG_SOC_QCOM=y
++CONFIG_BUTTON=y
++CONFIG_BUTTON_GPIO=y
++CONFIG_CMD_BUTTON=y
++CONFIG_LED=y
++CONFIG_LED_GPIO=y
++CONFIG_CMD_LED=y
++CONFIG_MTD=y
++CONFIG_NET=y
++CONFIG_NET_LEGACY=y
++CONFIG_DM_ETH=y
++CONFIG_CMD_NET=y
++CONFIG_CMD_TFTPBOOT=y
++CONFIG_CMD_TFTPSRV=y
++CONFIG_CMD_TFTPPUT=y
++CONFIG_CMD_WGET=y
++CONFIG_CMD_DHCP=y
++CONFIG_CMD_BOOTP=y
++CONFIG_CMD_PING=y
++CONFIG_CMD_DNS=y
++CONFIG_TFTP_WINDOWSIZE=4
++CONFIG_TFTP_BLOCKSIZE=1468
++CONFIG_TFTP_TSIZE=y
++CONFIG_NET_TFTP_VARS=y
++CONFIG_DM_MDIO=y
++CONFIG_MDIO_IPQ4019=y
++CONFIG_CMD_MDIO=y
++CONFIG_CMD_MII=y
++CONFIG_PHYLIB=y
++CONFIG_PHYLIB_10G=y
++CONFIG_PHY_AQUANTIA=y
++CONFIG_USB=y
++CONFIG_DM_USB=y
++CONFIG_USB_XHCI_HCD=y
++CONFIG_USB_XHCI_DWC3=y
++CONFIG_USB_DWC3=y
++CONFIG_USB_DWC3_GENERIC=y
++CONFIG_PHY=y
++CONFIG_PHY_QCOM_QUSB2=y
++CONFIG_USB_STORAGE=y
++CONFIG_USB_HOST_ETHER=y
++CONFIG_USB_ETHER_ASIX=y
++CONFIG_USB_ETHER_ASIX88179=y
++CONFIG_USB_ETHER_RTL8152=y
++CONFIG_USB_ETHER_SMSC95XX=y
++CONFIG_CMD_USB=y
++CONFIG_FS_FAT=y
++CONFIG_FAT_WRITE=y
++CONFIG_FS_EXT4=y
++CONFIG_CMD_FAT=y
++CONFIG_CMD_EXT4=y
++CONFIG_CMD_PART=y
++# CONFIG_INPUT is not set
++# CONFIG_I2C is not set
++# CONFIG_DISPLAY_CPUINFO is not set
++CONFIG_SYS_CONFIG_NAME="qcom"
++CONFIG_MISC_INIT_R=y
+diff --git a/drivers/clk/qcom/Kconfig b/drivers/clk/qcom/Kconfig
+index 9ad233c8..a145e997 100644
+--- a/drivers/clk/qcom/Kconfig
++++ b/drivers/clk/qcom/Kconfig
+@@ -39,6 +39,13 @@ config CLK_QCOM_IPQ5424
+ 	  on the Qualcomm IPQ5424 SoC. This driver supports the clocks
+ 	  and resets exposed by the GCC hardware block.
+ 
++config CLK_QCOM_IPQ6018
++	bool "Qualcomm IPQ6018 GCC"
++	select CLK_QCOM
++	help
++	  Say Y here to enable support for the Global Clock Controller
++	  on the Qualcomm IPQ6018 SoC.
++
+ config CLK_QCOM_IPQ9574
+ 	bool "Qualcomm IPQ9574 GCC"
+ 	select CLK_QCOM
+diff --git a/drivers/clk/qcom/Makefile b/drivers/clk/qcom/Makefile
+index c0d95a63..d8cdab73 100644
+--- a/drivers/clk/qcom/Makefile
++++ b/drivers/clk/qcom/Makefile
+@@ -8,6 +8,7 @@ obj-$(CONFIG_CLK_QCOM_APQ8016) += clock-apq8016.o
+ obj-$(CONFIG_CLK_QCOM_APQ8096) += clock-apq8096.o
+ obj-$(CONFIG_CLK_QCOM_IPQ4019) += clock-ipq4019.o
+ obj-$(CONFIG_CLK_QCOM_IPQ5424) += clock-ipq5424.o
++obj-$(CONFIG_CLK_QCOM_IPQ6018) += clock-ipq6018.o
+ obj-$(CONFIG_CLK_QCOM_IPQ9574) += clock-ipq9574.o
+ obj-$(CONFIG_CLK_QCOM_MILOS) += clock-milos.o
+ obj-$(CONFIG_CLK_QCOM_QCM2290) += clock-qcm2290.o
+diff --git a/drivers/clk/qcom/clock-ipq6018.c b/drivers/clk/qcom/clock-ipq6018.c
+new file mode 100644
+index 00000000..8b661e56
+--- /dev/null
++++ b/drivers/clk/qcom/clock-ipq6018.c
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Clock driver for Qualcomm IPQ6018 GCC (Stage 2A: UART3, QPIC, MDIO, USB0, PRNG)
++ *
++ * Register offsets verified against Linux 6.18.68 drivers/clk/qcom/gcc-ipq6018.c.
++ */
++
++#include <linux/types.h>
++#include <clk-uclass.h>
++#include <dm.h>
++#include <linux/bitops.h>
++#include <dt-bindings/clock/qcom,gcc-ipq6018.h>
++#include <dt-bindings/reset/qcom,gcc-ipq6018.h>
++
++#include "clock-qcom.h"
++
++/* GCC parent map for BLSP1 UART3: P_XO=0, P_GPLL0=1, P_GPLL0_DIV2=4 (400 MHz) */
++#define IPQ6018_CFG_CLK_SRC_GPLL0_DIV2		(4 << 8)
++#define GCC_BLSP1_UART3_APPS_CMD_RCGR		0x04034
++
++static ulong ipq6018_set_rate(struct clk *clk, ulong rate)
++{
++	struct msm_clk_priv *priv = dev_get_priv(clk->dev);
++
++	switch (clk->id) {
++	case GCC_BLSP1_UART3_APPS_CLK:
++		if (rate == 1843200) {
++			/* 400 MHz / 2 * 144 / 15625 = 1,843,200 Hz (pre_div=3 -> /2) */
++			clk_rcg_set_rate_mnd(priv->base, GCC_BLSP1_UART3_APPS_CMD_RCGR,
++					     3, 144, 15625, IPQ6018_CFG_CLK_SRC_GPLL0_DIV2, 16);
++		} else {
++			/* 400 MHz * 144 / 15625 = 3,686,400 Hz */
++			clk_rcg_set_rate_mnd(priv->base, GCC_BLSP1_UART3_APPS_CMD_RCGR,
++					     1, 144, 15625, IPQ6018_CFG_CLK_SRC_GPLL0_DIV2, 16);
++			rate = 3686400;
++		}
++		return rate;
++	case GCC_SYS_NOC_USB0_AXI_CLK:
++	case GCC_USB0_MASTER_CLK:
++	case GCC_USB0_MOCK_UTMI_CLK:
++	case GCC_USB0_AUX_CLK:
++		/* Keep SBL1/QSEE boot-configured USB RCG dividers intact */
++		return rate;
++	default:
++		return -EINVAL;
++	}
++}
++
++static const struct gate_clk ipq6018_clks[] = {
++	GATE_CLK_POLLED(GCC_BLSP1_AHB_CLK,		0x0b004, BIT(10), 0x01008),
++	GATE_CLK_POLLED(GCC_BLSP1_UART3_APPS_CLK,	0x0402c, BIT(0),  0x0402c),
++	GATE_CLK_POLLED(GCC_PRNG_AHB_CLK,		0x0b004, BIT(8),  0x13004),
++	GATE_CLK_POLLED(GCC_SYS_NOC_USB0_AXI_CLK,	0x26040, BIT(0),  0x26040),
++	GATE_CLK_POLLED(GCC_USB0_MASTER_CLK,		0x3e000, BIT(0),  0x3e000),
++	GATE_CLK_POLLED(GCC_USB0_SLEEP_CLK,		0x3e004, BIT(0),  0x3e004),
++	GATE_CLK_POLLED(GCC_USB0_MOCK_UTMI_CLK,		0x3e008, BIT(0),  0x3e008),
++	GATE_CLK_POLLED(GCC_USB0_PIPE_CLK,		0x3e040, BIT(0),  0x3e040),
++	GATE_CLK_POLLED(GCC_USB0_AUX_CLK,		0x3e044, BIT(0),  0x3e044),
++	GATE_CLK_POLLED(GCC_USB0_PHY_CFG_AHB_CLK,	0x3e080, BIT(0),  0x3e080),
++	GATE_CLK_POLLED(GCC_QPIC_CLK,			0x57020, BIT(0),  0x57020),
++	GATE_CLK_POLLED(GCC_QPIC_AHB_CLK,		0x57024, BIT(0),  0x57024),
++	GATE_CLK_POLLED(GCC_MDIO_AHB_CLK,		0x58004, BIT(0),  0x58004),
++};
++
++static int ipq6018_enable(struct clk *clk)
++{
++	struct msm_clk_priv *priv = dev_get_priv(clk->dev);
++
++	if (clk->id >= ARRAY_SIZE(ipq6018_clks) || !ipq6018_clks[clk->id].reg)
++		return 0;
++
++	return qcom_gate_clk_en(priv, clk->id);
++}
++
++static const struct qcom_reset_map ipq6018_gcc_resets[] = {
++	[GCC_BLSP1_BCR] = { 0x01000, 0 },
++	[GCC_BLSP1_UART3_BCR] = { 0x04028, 0 },
++	[GCC_PRNG_BCR] = { 0x13000, 0 },
++	[GCC_NSS_BCR] = { 0x19000, 0 },
++	[GCC_USB0_PHY_BCR] = { 0x3e034, 0 },
++	[GCC_USB3PHY_0_PHY_BCR] = { 0x3e03c, 0 },
++	[GCC_USB0_BCR] = { 0x3e070, 0 },
++	[GCC_QUSB2_0_PHY_BCR] = { 0x4103c, 0 },
++	[GCC_QPIC_BCR] = { 0x57018, 0 },
++	[GCC_MDIO_BCR] = { 0x58000, 0 },
++	[GCC_USB0_TBU_BCR] = { 0x6a000, 0 },
++};
++
++static struct msm_clk_data ipq6018_gcc_data = {
++	.clks = ipq6018_clks,
++	.num_clks = ARRAY_SIZE(ipq6018_clks),
++	.resets = ipq6018_gcc_resets,
++	.num_resets = ARRAY_SIZE(ipq6018_gcc_resets),
++	.enable = ipq6018_enable,
++	.set_rate = ipq6018_set_rate,
++};
++
++static const struct udevice_id gcc_ipq6018_of_match[] = {
++	{
++		.compatible = "qcom,gcc-ipq6018",
++		.data = (ulong)&ipq6018_gcc_data,
++	},
++	{ }
++};
++
++U_BOOT_DRIVER(gcc_ipq6018) = {
++	.name		= "gcc_ipq6018",
++	.id		= UCLASS_NOP,
++	.of_match	= gcc_ipq6018_of_match,
++	.bind		= qcom_cc_bind,
++	.flags		= DM_FLAG_PRE_RELOC | DM_FLAG_DEFAULT_PD_CTRL_OFF,
++};
+diff --git a/drivers/net/mdio-ipq4019.c b/drivers/net/mdio-ipq4019.c
+index c824c3da..f8dd2b36 100644
+--- a/drivers/net/mdio-ipq4019.c
++++ b/drivers/net/mdio-ipq4019.c
+@@ -1,16 +1,13 @@
+ // SPDX-License-Identifier: GPL-2.0+
+ /*
+- * Qualcomm IPQ4019 MDIO driver
++ * Qualcomm IPQ4019 / IPQ6018 MDIO driver (Clause 22 + Clause 45)
+  *
+  * Copyright (c) 2020 Sartura Ltd.
+- *
+- * Author: Luka Kovacic <luka.kovacic@sartura.hr>
+- * Author: Robert Marko <robert.marko@sartura.hr>
+- *
+- * Based on Linux driver
++ * C45 support aligned with Linux 6.18 drivers/net/mdio/mdio-ipq4019.c.
+  */
+ 
+ #include <asm/io.h>
++#include <clk.h>
+ #include <dm.h>
+ #include <errno.h>
+ #include <linux/bitops.h>
+@@ -18,24 +15,28 @@
+ #include <miiphy.h>
+ #include <phy.h>
+ 
+-#define MDIO_MODE_REG               0x40
+-#define MDIO_ADDR_REG               0x44
+-#define MDIO_DATA_WRITE_REG         0x48
+-#define MDIO_DATA_READ_REG          0x4c
+-#define MDIO_CMD_REG                0x50
+-#define MDIO_CMD_ACCESS_BUSY        BIT(16)
+-#define MDIO_CMD_ACCESS_START       BIT(8)
+-#define MDIO_CMD_ACCESS_CODE_READ   0
+-#define MDIO_CMD_ACCESS_CODE_WRITE  1
++#define MDIO_MODE_REG			0x40
++#define MDIO_ADDR_REG			0x44
++#define MDIO_DATA_WRITE_REG		0x48
++#define MDIO_DATA_READ_REG		0x4c
++#define MDIO_CMD_REG			0x50
++#define MDIO_CMD_ACCESS_BUSY		BIT(16)
++#define MDIO_CMD_ACCESS_START		BIT(8)
++#define MDIO_CMD_ACCESS_CODE_READ	0
++#define MDIO_CMD_ACCESS_CODE_WRITE	1
++#define MDIO_CMD_ACCESS_CODE_C45_ADDR	0
++#define MDIO_CMD_ACCESS_CODE_C45_WRITE	1
++#define MDIO_CMD_ACCESS_CODE_C45_READ	2
+ 
+ /* 0 = Clause 22, 1 = Clause 45 */
+-#define MDIO_MODE_BIT               BIT(8)
++#define MDIO_MODE_BIT			BIT(8)
+ 
+-#define IPQ4019_MDIO_TIMEOUT    10000
+-#define IPQ4019_MDIO_SLEEP      10
++#define IPQ4019_MDIO_TIMEOUT		10000
++#define IPQ4019_MDIO_SLEEP		10
+ 
+ struct ipq4019_mdio_priv {
+ 	phys_addr_t mdio_base;
++	struct clk mdio_clk;
+ };
+ 
+ static int ipq4019_mdio_wait_busy(struct ipq4019_mdio_priv *priv)
+@@ -43,56 +44,73 @@ static int ipq4019_mdio_wait_busy(struct ipq4019_mdio_priv *priv)
+ 	unsigned int busy;
+ 
+ 	return readl_poll_sleep_timeout(priv->mdio_base + MDIO_CMD_REG, busy,
+-				  (busy & MDIO_CMD_ACCESS_BUSY) == 0, IPQ4019_MDIO_SLEEP,
+-				  IPQ4019_MDIO_TIMEOUT);
++					(busy & MDIO_CMD_ACCESS_BUSY) == 0,
++					IPQ4019_MDIO_SLEEP, IPQ4019_MDIO_TIMEOUT);
+ }
+ 
+ int ipq4019_mdio_read(struct udevice *dev, int addr, int devad, int reg)
+ {
+ 	struct ipq4019_mdio_priv *priv = dev_get_priv(dev);
+-	unsigned int cmd;
++	unsigned int data, cmd;
+ 
+ 	if (ipq4019_mdio_wait_busy(priv))
+ 		return -ETIMEDOUT;
+ 
+-	/* Issue the phy address and reg */
+-	writel((addr << 8) | reg, priv->mdio_base + MDIO_ADDR_REG);
+-
+-	cmd = MDIO_CMD_ACCESS_START | MDIO_CMD_ACCESS_CODE_READ;
++	data = readl(priv->mdio_base + MDIO_MODE_REG);
++	if (devad != MDIO_DEVAD_NONE) {
++		data |= MDIO_MODE_BIT;
++		writel(data, priv->mdio_base + MDIO_MODE_REG);
++		writel((addr << 8) | devad, priv->mdio_base + MDIO_ADDR_REG);
++		writel(reg, priv->mdio_base + MDIO_DATA_WRITE_REG);
++		cmd = MDIO_CMD_ACCESS_START | MDIO_CMD_ACCESS_CODE_C45_ADDR;
++		writel(cmd, priv->mdio_base + MDIO_CMD_REG);
++		if (ipq4019_mdio_wait_busy(priv))
++			return -ETIMEDOUT;
++		cmd = MDIO_CMD_ACCESS_START | MDIO_CMD_ACCESS_CODE_C45_READ;
++	} else {
++		data &= ~MDIO_MODE_BIT;
++		writel(data, priv->mdio_base + MDIO_MODE_REG);
++		writel((addr << 8) | reg, priv->mdio_base + MDIO_ADDR_REG);
++		cmd = MDIO_CMD_ACCESS_START | MDIO_CMD_ACCESS_CODE_READ;
++	}
+ 
+-	/* Issue read command */
+ 	writel(cmd, priv->mdio_base + MDIO_CMD_REG);
+-
+-	/* Wait read complete */
+ 	if (ipq4019_mdio_wait_busy(priv))
+ 		return -ETIMEDOUT;
+ 
+-	/* Read and return data */
+ 	return readl(priv->mdio_base + MDIO_DATA_READ_REG);
+ }
+ 
+ int ipq4019_mdio_write(struct udevice *dev, int addr, int devad,
+-					  int reg, u16 val)
++		       int reg, u16 val)
+ {
+ 	struct ipq4019_mdio_priv *priv = dev_get_priv(dev);
+-	unsigned int cmd;
++	unsigned int data, cmd;
+ 
+ 	if (ipq4019_mdio_wait_busy(priv))
+ 		return -ETIMEDOUT;
+ 
+-	/* Issue the phy addreass and reg */
+-	writel((addr << 8) | reg, priv->mdio_base + MDIO_ADDR_REG);
+-
+-	/* Issue write data */
+-	writel(val, priv->mdio_base + MDIO_DATA_WRITE_REG);
+-
+-	cmd = MDIO_CMD_ACCESS_START | MDIO_CMD_ACCESS_CODE_WRITE;
++	data = readl(priv->mdio_base + MDIO_MODE_REG);
++	if (devad != MDIO_DEVAD_NONE) {
++		data |= MDIO_MODE_BIT;
++		writel(data, priv->mdio_base + MDIO_MODE_REG);
++		writel((addr << 8) | devad, priv->mdio_base + MDIO_ADDR_REG);
++		writel(reg, priv->mdio_base + MDIO_DATA_WRITE_REG);
++		cmd = MDIO_CMD_ACCESS_START | MDIO_CMD_ACCESS_CODE_C45_ADDR;
++		writel(cmd, priv->mdio_base + MDIO_CMD_REG);
++		if (ipq4019_mdio_wait_busy(priv))
++			return -ETIMEDOUT;
++		writel(val, priv->mdio_base + MDIO_DATA_WRITE_REG);
++		cmd = MDIO_CMD_ACCESS_START | MDIO_CMD_ACCESS_CODE_C45_WRITE;
++	} else {
++		data &= ~MDIO_MODE_BIT;
++		writel(data, priv->mdio_base + MDIO_MODE_REG);
++		writel((addr << 8) | reg, priv->mdio_base + MDIO_ADDR_REG);
++		writel(val, priv->mdio_base + MDIO_DATA_WRITE_REG);
++		cmd = MDIO_CMD_ACCESS_START | MDIO_CMD_ACCESS_CODE_WRITE;
++	}
+ 
+-	/* Issue write command */
+ 	writel(cmd, priv->mdio_base + MDIO_CMD_REG);
+-
+-	/* Wait for write complete */
+-
+ 	if (ipq4019_mdio_wait_busy(priv))
+ 		return -ETIMEDOUT;
+ 
+@@ -121,7 +139,10 @@ static int ipq4019_mdio_probe(struct udevice *dev)
+ 	if (priv->mdio_base == FDT_ADDR_T_NONE)
+ 		return -EINVAL;
+ 
+-	/* Enter Clause 22 mode */
++	if (!clk_get_by_index(dev, 0, &priv->mdio_clk))
++		clk_enable(&priv->mdio_clk);
++
++	/* Default to Clause 22 mode */
+ 	data = readl(priv->mdio_base + MDIO_MODE_REG);
+ 	data &= ~MDIO_MODE_BIT;
+ 	writel(data, priv->mdio_base + MDIO_MODE_REG);
+@@ -130,16 +151,17 @@ static int ipq4019_mdio_probe(struct udevice *dev)
+ }
+ 
+ static const struct udevice_id ipq4019_mdio_ids[] = {
++	{ .compatible = "qcom,ipq6018-mdio", },
+ 	{ .compatible = "qcom,ipq4019-mdio", },
+ 	{ }
+ };
+ 
+ U_BOOT_DRIVER(ipq4019_mdio) = {
+-	.name           = "ipq4019_mdio",
+-	.id             = UCLASS_MDIO,
+-	.of_match       = ipq4019_mdio_ids,
+-	.bind           = ipq4019_mdio_bind,
+-	.probe          = ipq4019_mdio_probe,
+-	.ops            = &ipq4019_mdio_ops,
+-	.priv_auto	  = sizeof(struct ipq4019_mdio_priv),
++	.name		= "ipq4019_mdio",
++	.id		= UCLASS_MDIO,
++	.of_match	= ipq4019_mdio_ids,
++	.bind		= ipq4019_mdio_bind,
++	.probe		= ipq4019_mdio_probe,
++	.ops		= &ipq4019_mdio_ops,
++	.priv_auto	= sizeof(struct ipq4019_mdio_priv),
+ };
+diff --git a/drivers/net/phy/aquantia.c b/drivers/net/phy/aquantia.c
+index 83da3e1c..63734a73 100644
+--- a/drivers/net/phy/aquantia.c
++++ b/drivers/net/phy/aquantia.c
+@@ -687,6 +687,20 @@ U_BOOT_PHY_DRIVER(aqr113c) = {
+ 	.data = AQUANTIA_GEN3,
+ };
+ 
++U_BOOT_PHY_DRIVER(aqr114c) = {
++	.name = "Aquantia AQR114C",
++	.uid = 0x31c31c22,
++	.mask = 0xfffffff0,
++	.features = PHY_10G_FEATURES,
++	.mmds = (MDIO_MMD_PMAPMD | MDIO_MMD_PCS |
++		 MDIO_MMD_PHYXS | MDIO_MMD_AN |
++		 MDIO_MMD_VEND1),
++	.config = &aquantia_config,
++	.startup = &aquantia_startup,
++	.shutdown = &gen10g_shutdown,
++	.data = AQUANTIA_GEN3,
++};
++
+ U_BOOT_PHY_DRIVER(aqr405) = {
+ 	.name = "Aquantia AQR405",
+ 	.uid = 0x3a1b4b2,
+diff --git a/drivers/phy/qcom/phy-qcom-qusb2.c b/drivers/phy/qcom/phy-qcom-qusb2.c
+index 6278171b..f6f18cdb 100644
+--- a/drivers/phy/qcom/phy-qcom-qusb2.c
++++ b/drivers/phy/qcom/phy-qcom-qusb2.c
+@@ -286,6 +286,30 @@ static const struct qusb2_phy_cfg sdm660_phy_cfg = {
+ 	.autoresume_en = BIT(3),
+ };
+ 
++static const struct qusb2_phy_init_tbl ipq6018_init_tbl[] = {
++	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL, 0x14),
++	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TUNE1, 0xf8),
++	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TUNE2, 0xb3),
++	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TUNE3, 0x83),
++	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TUNE4, 0xc0),
++	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_TUNE, 0x30),
++	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_USER_CTL1, 0x79),
++	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_USER_CTL2, 0x21),
++	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TUNE5, 0x00),
++	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_PWR_CTRL, 0x00),
++	QUSB2_PHY_INIT_CFG_L(QUSB2PHY_PORT_TEST2, 0x14),
++	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_TEST, 0x80),
++	QUSB2_PHY_INIT_CFG(QUSB2PHY_PLL_AUTOPGM_CTL1, 0x9f),
++};
++
++static const struct qusb2_phy_cfg ipq6018_phy_cfg = {
++	.tbl = ipq6018_init_tbl,
++	.tbl_num = ARRAY_SIZE(ipq6018_init_tbl),
++	.regs = ipq6018_regs_layout,
++	.disable_ctrl = POWER_DOWN,
++	.mask_core_ready = PLL_LOCKED,
++};
++
+ static const struct qusb2_phy_cfg qcs615_phy_cfg = {
+ 	.tbl = qcs615_init_tbl,
+ 	.tbl_num = ARRAY_SIZE(qcs615_init_tbl),
+@@ -503,6 +527,8 @@ static const struct udevice_id qusb2phy_ids[] = {
+ 	{ .compatible = "qcom,qusb2-phy" },
+ 	{ .compatible = "qcom,qcm2290-qusb2-phy",
+ 	  .data = (ulong)&sm6115_phy_cfg },
++	{ .compatible = "qcom,ipq6018-qusb2-phy",
++	  .data = (ulong)&ipq6018_phy_cfg },
+ 	{ .compatible = "qcom,qcs615-qusb2-phy",
+ 	  .data = (ulong)&qcs615_phy_cfg },
+ 	{ .compatible = "qcom,sdm660-qusb2-phy",
+diff --git a/drivers/pinctrl/qcom/Kconfig b/drivers/pinctrl/qcom/Kconfig
+index 0bea461f..9ff67bce 100644
+--- a/drivers/pinctrl/qcom/Kconfig
++++ b/drivers/pinctrl/qcom/Kconfig
+@@ -46,6 +46,14 @@ config PINCTRL_QCOM_IPQ5424
+ 	  Say Y here to enable support for pinctrl on the IPQ5424 SoC,
+ 	  as well as the associated GPIO driver.
+ 
++config PINCTRL_QCOM_IPQ6018
++	bool "Qualcomm IPQ6018 Pinctrl"
++	default y if PINCTRL_QCOM_GENERIC
++	select PINCTRL_QCOM
++	help
++	  Say Y here to enable support for pinctrl on the IPQ6018 SoC,
++	  as well as the associated GPIO driver.
++
+ config PINCTRL_QCOM_IPQ9574
+ 	bool "Qualcomm IPQ9574 Pinctrl"
+ 	default y if PINCTRL_QCOM_GENERIC
+diff --git a/drivers/pinctrl/qcom/Makefile b/drivers/pinctrl/qcom/Makefile
+index 87cb128c..d317afb9 100644
+--- a/drivers/pinctrl/qcom/Makefile
++++ b/drivers/pinctrl/qcom/Makefile
+@@ -6,6 +6,7 @@ obj-$(CONFIG_PINCTRL_QCOM) += pinctrl-qcom.o
+ obj-$(CONFIG_PINCTRL_QCOM_APQ8016) += pinctrl-apq8016.o
+ obj-$(CONFIG_PINCTRL_QCOM_IPQ4019) += pinctrl-ipq4019.o
+ obj-$(CONFIG_PINCTRL_QCOM_IPQ5424) += pinctrl-ipq5424.o
++obj-$(CONFIG_PINCTRL_QCOM_IPQ6018) += pinctrl-ipq6018.o
+ obj-$(CONFIG_PINCTRL_QCOM_IPQ9574) += pinctrl-ipq9574.o
+ obj-$(CONFIG_PINCTRL_QCOM_APQ8096) += pinctrl-apq8096.o
+ obj-$(CONFIG_PINCTRL_QCOM_MILOS) += pinctrl-milos.o
+diff --git a/drivers/pinctrl/qcom/pinctrl-ipq6018.c b/drivers/pinctrl/qcom/pinctrl-ipq6018.c
+new file mode 100644
+index 00000000..7a161e8c
+--- /dev/null
++++ b/drivers/pinctrl/qcom/pinctrl-ipq6018.c
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Pinctrl driver for Qualcomm IPQ6018 (Stage 1: UART3, MDIO, PWM/GPIO)
++ *
++ * Pin mux slots verified against Linux 6.18 drivers/pinctrl/qcom/pinctrl-ipq6018.c.
++ */
++
++#include <dm.h>
++#include <linux/errno.h>
++
++#include "pinctrl-qcom.h"
++
++#define MAX_PIN_NAME_LEN 32
++static char pin_name[MAX_PIN_NAME_LEN] __section(".data");
++
++enum ipq6018_functions {
++	msm_mux_gpio,
++	msm_mux_blsp1_uart,
++	msm_mux_blsp2_uart,
++	msm_mux_blsp2_spi,
++	msm_mux_mdc,
++	msm_mux_mdio,
++	msm_mux_pwm03,
++	msm_mux_pwm13,
++	msm_mux_pwm23,
++	msm_mux_pwm33,
++	msm_mux_NA,
++};
++
++#define MSM_PIN_FUNCTION(fname)				\
++	[msm_mux_##fname] = {#fname, msm_mux_##fname}
++
++static const struct pinctrl_function msm_pinctrl_functions[] = {
++	MSM_PIN_FUNCTION(gpio),
++	MSM_PIN_FUNCTION(blsp1_uart),
++	MSM_PIN_FUNCTION(blsp2_uart),
++	MSM_PIN_FUNCTION(blsp2_spi),
++	MSM_PIN_FUNCTION(mdc),
++	MSM_PIN_FUNCTION(mdio),
++	MSM_PIN_FUNCTION(pwm03),
++	MSM_PIN_FUNCTION(pwm13),
++	MSM_PIN_FUNCTION(pwm23),
++	MSM_PIN_FUNCTION(pwm33),
++};
++
++typedef unsigned int msm_pin_function[10];
++
++#define PINGROUP(id, f1, f2, f3, f4, f5, f6, f7, f8, f9)	\
++	[id] = {	msm_mux_gpio,				\
++			msm_mux_##f1,				\
++			msm_mux_##f2,				\
++			msm_mux_##f3,				\
++			msm_mux_##f4,				\
++			msm_mux_##f5,				\
++			msm_mux_##f6,				\
++			msm_mux_##f7,				\
++			msm_mux_##f8,				\
++			msm_mux_##f9,				\
++	}
++
++static const msm_pin_function ipq6018_pin_functions[] = {
++	PINGROUP(29, NA, NA, pwm03, NA, NA, NA, NA, NA, NA),
++	PINGROUP(30, NA, pwm13, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(31, NA, pwm23, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(32, NA, pwm33, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(44, blsp2_uart, blsp2_spi, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(45, blsp2_uart, blsp2_spi, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(64, mdc, NA, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(65, mdio, NA, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(79, NA, NA, NA, NA, NA, NA, NA, NA, NA),
++};
++
++static const char *ipq6018_get_function_name(struct udevice *dev,
++					     unsigned int selector)
++{
++	return msm_pinctrl_functions[selector].name;
++}
++
++static const char *ipq6018_get_pin_name(struct udevice *dev,
++					unsigned int selector)
++{
++	snprintf(pin_name, MAX_PIN_NAME_LEN, "gpio%u", selector);
++	return pin_name;
++}
++
++static int ipq6018_get_function_mux(unsigned int pin, unsigned int selector)
++{
++	unsigned int i;
++	const msm_pin_function *func;
++
++	if (selector == msm_mux_gpio && pin < 80)
++		return 0;
++
++	if (pin >= ARRAY_SIZE(ipq6018_pin_functions))
++		return -EINVAL;
++
++	func = ipq6018_pin_functions + pin;
++	for (i = 0; i < 10; i++)
++		if ((*func)[i] == selector)
++			return i;
++
++	return -EINVAL;
++}
++
++static const struct msm_pinctrl_data ipq6018_data = {
++	.pin_data = {
++		.pin_count = 80,
++	},
++	.functions_count = ARRAY_SIZE(msm_pinctrl_functions),
++	.get_function_name = ipq6018_get_function_name,
++	.get_function_mux = ipq6018_get_function_mux,
++	.get_pin_name = ipq6018_get_pin_name,
++};
++
++static const struct udevice_id msm_pinctrl_ids[] = {
++	{ .compatible = "qcom,ipq6018-pinctrl", .data = (ulong)&ipq6018_data },
++	{ }
++};
++
++U_BOOT_DRIVER(pinctrl_ipq6018) = {
++	.name		= "pinctrl_ipq6018",
++	.id		= UCLASS_NOP,
++	.of_match	= msm_pinctrl_ids,
++	.ops		= &msm_pinctrl_ops,
++	.bind		= msm_pinctrl_bind,
++	.flags		= DM_FLAG_PRE_RELOC,
++};
+diff --git a/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts b/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
+new file mode 100644
+index 00000000..e0e69c8a
+--- /dev/null
++++ b/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
+@@ -0,0 +1,197 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * Linksys MR7500 (Hydra Pro 6E, IPQ6018) Stage 2A U-Boot Device Tree
++ * Hardware map verified against stock 0_APPSBL Ghidra REA & live Linux 6.18.
++ *
++ * Stage 2B pending drivers (documented addresses):
++ *   PPE:     0x3a000000    EDMA v1: 0x3ab00000
++ *   UNIPHY0: 0x07a00000    UNIPHY1: 0x07a10000 (poll idx*0x10000+0x07a001e0 & 0x80)
++ *   QPIC:    0x079b0000    QPIC_BAM: 0x07984000 (qcom,qpic-nand.1.5.20, BCH4 0x210)
++ */
++
++/dts-v1/;
++
++#include "ipq6018.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++
++/ {
++	model = "Linksys MR7500";
++	compatible = "linksys,mr7500", "qcom,ipq6018";
++
++	aliases {
++		serial0 = &blsp1_uart3;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0x0 0x40000000 0x0 0x20000000>;
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++		pinctrl-0 = <&button_pins>;
++		pinctrl-names = "default";
++
++		wps {
++			label = "wps";
++			linux,code = <KEY_WPS_BUTTON>;
++			gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
++		};
++
++		reset {
++			label = "reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&tlmm 56 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		system-blue {
++			label = "system-blue";
++			gpios = <&tlmm 29 GPIO_ACTIVE_HIGH>;
++		};
++
++		usb-blue {
++			label = "usb-blue";
++			gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
++		};
++
++		system-red {
++			label = "system-red";
++			gpios = <&tlmm 31 GPIO_ACTIVE_HIGH>;
++		};
++
++		system-green {
++			label = "system-green";
++			gpios = <&tlmm 32 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	reg_usb_vbus: regulator-usb-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "usb_vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
++		regulator-boot-on;
++	};
++};
++
++&tlmm {
++	button_pins: button-state {
++		wps-button {
++			pins = "gpio37";
++			function = "gpio";
++			drive-strength = <8>;
++			bias-pull-up;
++		};
++
++		reset-button {
++			pins = "gpio56";
++			function = "gpio";
++			drive-strength = <8>;
++			bias-pull-up;
++		};
++	};
++
++	mdio_pins: mdio-state {
++		mdc {
++			pins = "gpio64";
++			function = "mdc";
++			drive-strength = <8>;
++			bias-pull-up;
++		};
++
++		mdio {
++			pins = "gpio65";
++			function = "mdio";
++			drive-strength = <8>;
++			bias-pull-up;
++		};
++	};
++
++	bt_reset_hog: bt-reset-hog {
++		gpio-hog;
++		gpios = <34 GPIO_ACTIVE_HIGH>;
++		output-low;
++		line-name = "bt-reset";
++	};
++};
++
++&blsp1_uart3 {
++	pinctrl-0 = <&serial_3_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <1843200>;
++	status = "okay";
++};
++
++&mdio {
++	pinctrl-0 = <&mdio_pins>;
++	pinctrl-names = "default";
++	reset-gpios = <&tlmm 75 GPIO_ACTIVE_LOW>;
++	status = "okay";
++
++	qca8075_0: ethernet-phy@0 {
++		compatible = "ethernet-phy-ieee802.3-c22";
++		reg = <0>;
++	};
++
++	qca8075_1: ethernet-phy@1 {
++		compatible = "ethernet-phy-ieee802.3-c22";
++		reg = <1>;
++	};
++
++	qca8075_2: ethernet-phy@2 {
++		compatible = "ethernet-phy-ieee802.3-c22";
++		reg = <2>;
++	};
++
++	qca8075_3: ethernet-phy@3 {
++		compatible = "ethernet-phy-ieee802.3-c22";
++		reg = <3>;
++	};
++
++	aqr114c: ethernet-phy@8 {
++		compatible = "ethernet-phy-ieee802.3-c45";
++		reg = <8>;
++		reset-gpios = <&tlmm 77 GPIO_ACTIVE_LOW>;
++	};
++};
++
++&qusb_phy_0 {
++	status = "okay";
++};
++
++&usb3 {
++	status = "okay";
++};
++
++&dwc_0 {
++	dr_mode = "host";
++	maximum-speed = "high-speed";
++	phys = <&qusb_phy_0>;
++	phy-names = "usb2-phy";
++};
++
++/* Stage 2B: qcom_qpic_nand driver (0:MIBIB 20 parts, BCH4 0x210 codeword) */
++&qpic_bam {
++	status = "disabled";
++};
++
++&qpic_nand {
++	status = "disabled";
++
++	nand@0 {
++		reg = <0>;
++		nand-ecc-strength = <4>;
++		nand-ecc-step-size = <512>;
++		nand-bus-width = <8>;
++	};
++};
+-- 
+2.53.0
+

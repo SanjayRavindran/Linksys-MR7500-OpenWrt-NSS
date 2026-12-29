@@ -1,0 +1,21 @@
+--- a/src/adpt/hppe/adpt_hppe_portctrl.c
++++ b/src/adpt/hppe/adpt_hppe_portctrl.c
+@@ -99,6 +99,7 @@
+ #define PHY_PORT_TO_BM_PORT(port)	(port + 7)
+ #define GMAC_IPG_CHECK          0xc
+ #define XGMAC_LPI_ENTRY_TIMER   0x2c
++#define GMAC_IPGT_VAL           0x70
+ 
+ /* This register is used to adjust the write timing for reserving
+  * some bandwidth of the memory to read operation.
+@@ -368,6 +369,10 @@ _adpt_gmac_port_max_frame_size_set(a_uint32_t dev_id, fal_port_t port_id,
+ 	rv |= hppe_mac_ctrl2_crs_sel_set(dev_id, port_id, CARRIER_SENSE_SIGNAL_FROM_MAC);
+ 	rv |= hppe_mac_dbg_ctrl_hihg_ipg_set(dev_id, port_id, GMAC_IPG_CHECK);
+ 	rv |= hppe_mac_ctrl2_mac_tx_thd_set(dev_id, port_id, GMAC_TX_THD);
++#ifdef CPPE
++	if (adpt_ppe_type_get(dev_id) == CPPE_TYPE)
++		rv |= hppe_mac_ctrl0_ipgt_set(dev_id, port_id, GMAC_IPGT_VAL);
++#endif
+ 
+ 	return rv;
+ }

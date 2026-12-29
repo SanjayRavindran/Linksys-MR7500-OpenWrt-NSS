@@ -1,15 +1,5 @@
-From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
-Subject: [PATCH] qualcommax: mr7500: fix DTS (PSGMII, AQR114C FS FW, BT hog), WAN LEDs, and image size
-
-- Switch QCA8075 package-mode and swport1..4 phy-mode from qsgmii to psgmii
-  (fixes OpenWrt #25746 silent LAN RX on Linksys MR7500).
-- Drop nvmem-cells = <&aqr_fw> from ethernet-phy@8 and partition-0-ethphyfw
-  so Linux always loads /lib/firmware/marvell/AQR114C.cld (v5.6.5) instead
-  of stale OEM mtd9 (v5.4.B).
-- Disable broken CSR8811 blsp1_uart2 and hold GPIO 34 low via tlmm gpio-hog.
-- Fix wan-port-link LED name (green:wan) and drop unsupported link_10.
-- Cap IMAGE_SIZE at 83968k (dual-slot safe) and include kmod-phy-aquantia.
-
+diff --git a/target/linux/qualcommax/dts/ipq6018-mr7500.dts b/target/linux/qualcommax/dts/ipq6018-mr7500.dts
+index 5adcbc1..909c958 100644
 --- a/target/linux/qualcommax/dts/ipq6018-mr7500.dts
 +++ b/target/linux/qualcommax/dts/ipq6018-mr7500.dts
 @@ -17,7 +17,6 @@
@@ -112,7 +102,15 @@ Subject: [PATCH] qualcommax: mr7500: fix DTS (PSGMII, AQR114C FS FW, BT hog), WA
  			pcs-handle = <&uniphy0 3>;
  			nvmem-cells = <&hw_mac_addr 1>;
  			nvmem-cell-names = "mac-address";
-@@ -442,15 +418,8 @@
+@@ -427,6 +403,7 @@
+ 			label = "wan";
+ 			phy-handle = <&aqr114c>;
+ 			phy-mode = "usxgmii";
++			max-speed = <5000>;
+ 			managed = "in-band-status";
+ 			pcs-handle = <&uniphy1 0>;
+ 			nvmem-cells = <&hw_mac_addr 0>;
+@@ -442,15 +419,8 @@
  };
  
  &blsp1_uart2 {
@@ -130,7 +128,7 @@ Subject: [PATCH] qualcommax: mr7500: fix DTS (PSGMII, AQR114C FS FW, BT hog), WA
  };
  
  &qpic_bam {
-@@ -488,17 +457,6 @@
+@@ -488,17 +458,6 @@
  			partition-0-ethphyfw {
  				label = "0:ethphyfw";
  				read-only;
@@ -148,9 +146,11 @@ Subject: [PATCH] qualcommax: mr7500: fix DTS (PSGMII, AQR114C FS FW, BT hog), WA
  			};
  		};
  	};
+diff --git a/target/linux/qualcommax/ipq60xx/base-files/etc/board.d/01_leds b/target/linux/qualcommax/ipq60xx/base-files/etc/board.d/01_leds
+index 73b4690..670b50e 100644
 --- a/target/linux/qualcommax/ipq60xx/base-files/etc/board.d/01_leds
 +++ b/target/linux/qualcommax/ipq60xx/base-files/etc/board.d/01_leds
-@@ -28,8 +28,8 @@
+@@ -28,8 +28,8 @@ linksys,mr7500)
  	ucidef_set_led_netdev "lan3-port-traffic" "LAN3-PORT-TRAFFIC" "90000.mdio-1:02:orange:lan" "lan3" "tx rx link_10 link_100 link_1000"
  	ucidef_set_led_netdev "lan4-port-link" "LAN4-PORT-LINK" "90000.mdio-1:03:green:lan" "lan4" "link_10 link_100 link_1000"
  	ucidef_set_led_netdev "lan4-port-traffic" "LAN4-PORT-TRAFFIC" "90000.mdio-1:03:orange:lan" "lan4" "tx rx link_10 link_100 link_1000"
@@ -161,9 +161,11 @@ Subject: [PATCH] qualcommax: mr7500: fix DTS (PSGMII, AQR114C FS FW, BT hog), WA
  	;;
  yuncore,fap650)
  	ucidef_set_led_netdev "wlan5ghz" "WLAN 5GHz LED" "blue:wlan-5ghz" "wlan0" "tx rx"
+diff --git a/target/linux/qualcommax/image/ipq60xx.mk b/target/linux/qualcommax/image/ipq60xx.mk
+index 8c76f8d..878412b 100644
 --- a/target/linux/qualcommax/image/ipq60xx.mk
 +++ b/target/linux/qualcommax/image/ipq60xx.mk
-@@ -185,10 +185,10 @@
+@@ -185,10 +185,10 @@ define Device/linksys_mr7500
  	DEVICE_MODEL := MR7500
  	SOC := ipq6018
  	NAND_SIZE := 512m

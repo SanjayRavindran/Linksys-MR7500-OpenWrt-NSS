@@ -1,0 +1,35 @@
+#!/bin/sh /etc/rc.common
+
+START=94
+PROG="qca-nss-drv"
+
+pin_irq() {
+	local name="$1" mask="$2" irq
+	irq=$(awk -v pat="$name" '$NF == pat { sub(":", "", $1); print $1; exit }' /proc/interrupts)
+	[ -n "$irq" ] && [ -w "/proc/irq/$irq/smp_affinity" ] || return 0
+	echo "$mask" > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
+	logger -t "$PROG" "Pinned IRQ $irq ($name) -> mask 0x$mask"
+}
+
+apply_ipq6018_tuning() {
+	[ -d /proc/sys/dev/nss ] || return 0
+	# REA-verified 512 MB IPQ6018 single-core tuning (applied independently of ath11k nss_offload=0)
+	sysctl -w dev.nss.clock.auto_scale=1 >/dev/null 2>&1 || true
+	sysctl -w dev.nss.n2hcfg.extra_pbuf_core0=3100000 >/dev/null 2>&1 || true
+	sysctl -w dev.nss.n2hcfg.n2h_high_water_core0=30624 >/dev/null 2>&1 || true
+	sysctl -w dev.nss.n2hcfg.n2h_queue_limit_core0=256 >/dev/null 2>&1 || true
+	sysctl -w dev.nss.rps.enable=1 >/dev/null 2>&1 || true
+	sysctl -w dev.nss.rps.hash_bitmap=0xf >/dev/null 2>&1 || true
+}
+
+start() {
+	apply_ipq6018_tuning
+	# Single-core IPQ6018 NSS (nss0 only; no phantom Core 1 IRQs)
+	pin_irq "nss_queue0" 1
+	pin_irq "nss_queue1" 2
+	pin_irq "nss_queue2" 4
+	pin_irq "nss_queue3" 8
+	pin_irq "nss_empty_buf_sos" 4
+	pin_irq "nss_empty_buf_queue" 8
+	pin_irq "nss_tx_unblocked" 4
+}

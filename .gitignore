@@ -6,6 +6,8 @@ staging_dir/
 tmp/
 dl/
 feeds/
+!openwrt/feeds/
+!openwrt/feeds/**
 .config
 .config.old
 *.orig

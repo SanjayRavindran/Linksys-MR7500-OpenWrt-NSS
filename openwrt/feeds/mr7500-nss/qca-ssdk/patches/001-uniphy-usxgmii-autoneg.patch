@@ -1,0 +1,11 @@
+--- a/src/adpt/hppe/adpt_hppe_portctrl.c
++++ b/src/adpt/hppe/adpt_hppe_portctrl.c
+@@ -3990,7 +3990,7 @@
+ adpt_hppe_uniphy_usxgmii_autoneg_completed(a_uint32_t dev_id,
+ 				a_uint32_t uniphy_index, a_uint32_t port_id)
+ {
+-	a_uint32_t autoneg_complete = 0, retries = 100;
++	a_uint32_t autoneg_complete = 0, retries = 500;
+ 	union vr_mii_an_intr_sts_u vr_mii_an_intr_sts;
+ 
+ 	memset(&vr_mii_an_intr_sts, 0, sizeof(vr_mii_an_intr_sts));

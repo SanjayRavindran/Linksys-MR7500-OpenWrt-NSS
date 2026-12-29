@@ -1,0 +1,74 @@
+--- a/bridge/Makefile
++++ b/bridge/Makefile
+@@ -18,3 +18,5 @@
+ ifneq (,$(filter $(CONFIG_BONDING),y m))
+ ccflags-y += -DBONDING_SUPPORT
+ endif
++
++ccflags-y += $(EXTRA_CFLAGS) -Wno-missing-prototypes -Wno-missing-declarations -UBONDING_SUPPORT
+--- a/vlan/Makefile
++++ b/vlan/Makefile
+@@ -14,3 +14,5 @@
+ ifneq (,$(filter $(CONFIG_BONDING),y m))
+ ccflags-y += -DBONDING_SUPPORT
+ endif
++
++ccflags-y += $(EXTRA_CFLAGS) -Wno-missing-prototypes -Wno-missing-declarations -UBONDING_SUPPORT
+--- a/pppoe/Makefile
++++ b/pppoe/Makefile
+@@ -8,3 +8,5 @@
+ ifneq (,$(filter $(CONFIG_BONDING),y m))
+ ccflags-y += -DBONDING_SUPPORT
+ endif
++
++ccflags-y += $(EXTRA_CFLAGS) -Wno-missing-prototypes -Wno-missing-declarations -UBONDING_SUPPORT
+--- a/nss_qdisc/Makefile
++++ b/nss_qdisc/Makefile
+@@ -28,3 +28,5 @@
+ endif
+ 
+ obj-$(igs)+= igs/
++
++ccflags-y += $(EXTRA_CFLAGS) -Wno-missing-prototypes -Wno-missing-declarations -UBONDING_SUPPORT
+--- a/netlink/Makefile
++++ b/netlink/Makefile
+@@ -115,3 +115,5 @@
+ endif
+ 
+ obj-m += qca-nss-netlink.o
++
++ccflags-y += $(EXTRA_CFLAGS) -Wno-missing-prototypes -Wno-missing-declarations -UBONDING_SUPPORT
+--- a/nss_qdisc/igs/Makefile
++++ b/nss_qdisc/igs/Makefile
+@@ -8,3 +8,5 @@
+ act_nssmirred-objs := \
+ 		      nss_mirred.o \
+ 		      nss_ifb.o
++
++ccflags-y += $(EXTRA_CFLAGS) -Wno-missing-prototypes -Wno-missing-declarations -UBONDING_SUPPORT
+--- a/nss_qdisc/nss_qdisc_stats.c
++++ b/nss_qdisc/nss_qdisc_stats.c
+@@ -82,7 +82,11 @@
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+ 	struct nss_qdisc *nq = (struct nss_qdisc *)data;
+ #else
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0))
++	struct nss_qdisc_stats_wq *nqsw = timer_container_of(nqsw, tm, stats_get_timer);
++#else
+ 	struct nss_qdisc_stats_wq *nqsw = from_timer(nqsw, tm, stats_get_timer);
++#endif
+ 	struct nss_qdisc *nq = nqsw->nq;
+ #endif
+ 
+@@ -490,7 +494,11 @@
+ 	 * We will have to wait until we have received the pending response.
+ 	 */
+ cleanup:
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0))
++	if (timer_delete(&nqsw->stats_get_timer) > 0) {
++#else
+ 	if (del_timer(&nqsw->stats_get_timer) > 0) {
++#endif
+ 		/*
+ 		 * The timer was still active (counting down) when it was deleted.
+ 		 * Therefore we are sure that there are no pending stats request

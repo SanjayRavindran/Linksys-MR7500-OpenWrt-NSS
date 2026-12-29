@@ -1,0 +1,72 @@
+--- a/Makefile
++++ b/Makefile
+@@ -641,3 +641,5 @@
+ export NSS_CCFLAGS
+ 
+ obj ?= .
++
++ccflags-y += $(EXTRA_CFLAGS) -Wno-missing-prototypes -Wno-missing-declarations -Wno-empty-body
+--- a/nss_core.h
++++ b/nss_core.h
+@@ -467,7 +467,11 @@
+ 	struct nss_top_instance *nss_top;
+ 					/* Back pointer to NSS Top */
+ 	struct device *dev;		/* Pointer to the original device from probe */
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
++	struct net_device *napi_ndev;   /* Dummy_netdev for NAPI */
++#else
+ 	struct net_device napi_ndev;    /* Dummy_netdev for NAPI */
++#endif
+ 	uint32_t id;			/* Core ID for this instance */
+ 	void __iomem *nmap;		/* Pointer to NSS CSM registers */
+ 	void __iomem *vmap;		/* Virt mem pointer to virtual register map */
+--- a/nss_hal/nss_hal.c
++++ b/nss_hal/nss_hal.c
+@@ -360,10 +360,23 @@
+ 	/*
+ 	 * Initialize the dummy netdevice.
+ 	 */
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
++	nss_ctx->napi_ndev = alloc_netdev_dummy(0);
++	if (!nss_ctx->napi_ndev) {
++		nss_info_always("%px: dummy netdev alloc failed\n", nss_ctx);
++		err = -ENOMEM;
++		goto err_init;
++	}
++#else
+ 	init_dummy_netdev(&nss_ctx->napi_ndev);
++#endif
+ 
+ 	for (i = 0; i < npd->num_irq; i++) {
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
++		err = nss_hal_register_irq(nss_ctx, npd, nss_ctx->napi_ndev, i);
++#else
+ 		err = nss_hal_register_irq(nss_ctx, npd, &nss_ctx->napi_ndev, i);
++#endif
+ 		if (err) {
+ 			goto err_register_irq;
+ 		}
+--- a/nss_hal/ipq60xx/nss_hal_pvt.c
++++ b/nss_hal/ipq60xx/nss_hal_pvt.c
+@@ -707,7 +707,11 @@
+ 		return err;
+ 	}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
++	netif_napi_add_weight(nss_ctx->napi_ndev, &int_ctx->napi, napi_poll_cb, napi_wgt);
++#else
+ 	netif_napi_add_weight(&nss_ctx->napi_ndev, &int_ctx->napi, napi_poll_cb, napi_wgt);
++#endif
+ 	int_ctx->cause = cause;
+ 	err = request_irq(irq, nss_hal_handle_irq, 0, irq_name, int_ctx);
+ 	if (err) {
+--- a/nss_init.c
++++ b/nss_init.c
+@@ -143,6 +143,7 @@
+ 	{ .compatible = "qcom,nss" },
+ 	{ .compatible = "qcom,nss0" },
+ 	{ .compatible = "qcom,nss1" },
++	{},
+ };
+ MODULE_DEVICE_TABLE(of, nss_dt_ids);
+ #endif

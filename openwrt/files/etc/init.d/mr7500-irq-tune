@@ -1,109 +1,49 @@
 #!/bin/sh /etc/rc.common
-# Pin ath11k AHB CE/DP, QCN9074 PCIe MSIs, and EDMA/NSS IRQs cleanly off CPU 0.
-# Toggle via UCI: uci set nss.general.mr7500_irq_tune=0 && /etc/init.d/mr7500-irq-tune stop
 
-START=96
-NAME=mr7500-irq-tune
+START=99
 
-AHB_CE_IRQ_PATTERN='GIC-0.*ce[0-9]'
-WIFI_IRQ_PATTERN='(GIC-0.*(wbm2host|rxdma2host|host2rxdma|reo2host|ppdu-end)|DW-PCI-MSI.*(bhi|mhi|ce[0-9]|DP_EXT_IRQ))'
-EDMA_IRQ_PATTERN='GIC-0.*(edma|ppe)'
-
-set_irq_mask() {
-	local irq="$1" mask="$2"
-	[ -n "$irq" ] && [ -w "/proc/irq/$irq/smp_affinity" ] || return 0
-	echo "$mask" > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
-}
-
-get_irqs_matching() {
-	local pattern="$1"
-	awk -v pat="$pattern" -F: '
-		$0 ~ pat {
-			gsub(/^[ \t]+|[ \t]+$/, "", $1)
-			if ($1 ~ /^[0-9]+$/) print $1
-		}
-	' /proc/interrupts
-}
-
-apply_pinning() {
-	local irq idx mask_val
-
-	# Dedicate NSS Tx/Rx ring queues 0..3 across all 4 Cortex-A53 cores (when NSS is loaded)
-	set_irq_mask "$(get_irqs_matching 'nss_queue0$')" 1
-	set_irq_mask "$(get_irqs_matching 'nss_queue1$')" 2
-	set_irq_mask "$(get_irqs_matching 'nss_queue2$')" 4
-	set_irq_mask "$(get_irqs_matching 'nss_queue3$')" 8
-
-	# Offload high-rate NSS empty-buffer interrupts away from CPU 0 (when NSS is loaded)
-	set_irq_mask "$(get_irqs_matching 'nss_empty_buf_queue$')" 2
-	set_irq_mask "$(get_irqs_matching 'nss_empty_buf_sos$')" 4
-
-	# Spread mainline EDMA/PPE IRQs across CPUs 0..3 (when mainline PPE/EDMA is loaded)
-	idx=0
-	for irq in $(get_irqs_matching "$EDMA_IRQ_PATTERN"); do
-		case $((idx % 4)) in
-			0) mask_val=1 ;;
-			1) mask_val=2 ;;
-			2) mask_val=4 ;;
-			3) mask_val=8 ;;
-		esac
-		set_irq_mask "$irq" "$mask_val"
-		idx=$((idx + 1))
-	done
-
-	# Keep IPQ6018 AHB CE control/WMI IRQs serialized on one offloaded core (CPU 1)
-	for irq in $(get_irqs_matching "$AHB_CE_IRQ_PATTERN"); do
-		set_irq_mask "$irq" 2
-	done
-
-	# Distribute high-rate ath11k AHB DP IRQs and QCN9074 PCIe MSIs across CPUs 1..3
-	idx=0
-	for irq in $(get_irqs_matching "$WIFI_IRQ_PATTERN"); do
-		case $((idx % 3)) in
-			0) mask_val=2 ;;
-			1) mask_val=4 ;;
-			2) mask_val=8 ;;
-		esac
-		set_irq_mask "$irq" "$mask_val"
-		idx=$((idx + 1))
+pin_irq_re() {
+	local regex="$1" mask="$2" irq name
+	awk -v re="$regex" '$0 ~ re { sub(":", "", $1); print $1, $NF }' /proc/interrupts | \
+	while read -r irq name; do
+		[ -w "/proc/irq/$irq/smp_affinity" ] || continue
+		echo "$mask" > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
 	done
 }
 
 start() {
-	local enabled="1"
-	if [ -f /etc/config/nss ]; then
-		enabled="$(uci -q get nss.general.mr7500_irq_tune 2>/dev/null || echo 1)"
-		[ -z "$enabled" ] && enabled="1"
-	fi
-	if [ "$enabled" = "0" ]; then
-		logger -t "$NAME" "Disabled via UCI (nss.general.mr7500_irq_tune=0); skipping IRQ affinity pinning"
-		return 0
-	fi
-
-	apply_pinning
-
-	# If QCN9074 PCIe MHI/ath11k_pci finishes async probe shortly after boot, re-pin once
-	if ! grep -q 'DP_EXT_IRQ' /proc/interrupts 2>/dev/null; then
-		(
-			i=0
-			while [ "$i" -lt 15 ]; do
-				sleep 1
-				if grep -q 'DP_EXT_IRQ' /proc/interrupts 2>/dev/null; then
-					apply_pinning
-					break
-				fi
-				i=$((i + 1))
-			done
-		) >/dev/null 2>&1 &
-	fi
-
-	logger -t "$NAME" "Applied MR7500 IRQ affinity pinning (offloading CPU 0)"
-}
-
-stop() {
-	local irq
-	for irq in $(get_irqs_matching "(nss_queue[0-3]|nss_empty_buf_queue|nss_empty_buf_sos|$EDMA_IRQ_PATTERN|$AHB_CE_IRQ_PATTERN|$WIFI_IRQ_PATTERN)"); do
-		set_irq_mask "$irq" "f"
+	# Performance governor @ 1.8 GHz for minimal latency
+	for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+		[ -w "$gov" ] && echo performance > "$gov" 2>/dev/null || true
 	done
-	logger -t "$NAME" "Reset MR7500 IRQ affinities to default (0xf)"
+
+	# REA-verified IPQ6018 single-core NSS 12.5 tuning (independent of ath11k nss_offload=0)
+	if [ -d /proc/sys/dev/nss ]; then
+		sysctl -w dev.nss.clock.auto_scale=1 >/dev/null 2>&1 || true
+		sysctl -w dev.nss.n2hcfg.extra_pbuf_core0=3100000 >/dev/null 2>&1 || true
+		sysctl -w dev.nss.n2hcfg.n2h_high_water_core0=30624 >/dev/null 2>&1 || true
+		sysctl -w dev.nss.n2hcfg.n2h_queue_limit_core0=256 >/dev/null 2>&1 || true
+		sysctl -w dev.nss.rps.enable=1 >/dev/null 2>&1 || true
+		sysctl -w dev.nss.rps.hash_bitmap=0xf >/dev/null 2>&1 || true
+		pin_irq_re "nss_queue0$" 1
+		pin_irq_re "nss_queue1$" 2
+		pin_irq_re "nss_queue2$" 4
+		pin_irq_re "nss_queue3$" 8
+		pin_irq_re "nss_empty_buf_sos$" 4
+		pin_irq_re "nss_empty_buf_queue$" 8
+		pin_irq_re "nss_tx_unblocked$" 4
+	else
+		# Mainline EDMA fallback spread across CPU 0..3
+		pin_irq_re "edma_txcmpl0$|edma_rxdesc0$" 1
+		pin_irq_re "edma_txcmpl1$|edma_rxdesc1$" 2
+		pin_irq_re "edma_txcmpl2$|edma_rxdesc2$" 4
+		pin_irq_re "edma_txcmpl3$|edma_rxdesc3$" 8
+	fi
+
+	# Keep ath11k AHB CE IRQs on CPU 1 (prevents hard-IRQ contention with CPU 0)
+	pin_irq_re "GIC-0.*ce[0-9]+$" 2
+	# Spread QCN9074 PCIe MSI CE IRQs across CPUs 1..3
+	pin_irq_re "PCI-MSI.*ce1$" 2
+	pin_irq_re "PCI-MSI.*ce2$" 4
+	pin_irq_re "PCI-MSI.*ce3$" 8
 }

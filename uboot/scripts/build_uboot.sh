@@ -46,12 +46,12 @@ cat > build/u-boot-mr7500-ramboot.its << 'ITS'
 /dts-v1/;
 
 / {
-	description = "Linksys MR7500 Upstream U-Boot v2026.10 Stage 1 (RAM-boot test)";
+	description = "Linksys MR7500 Upstream U-Boot v2026.10 Stage 2A (RAM-boot test)";
 	#address-cells = <1>;
 
 	images {
 		uboot {
-			description = "Upstream U-Boot v2026.10 ARM64 (MR7500 Stage 1)";
+			description = "Upstream U-Boot v2026.10 ARM64 (MR7500 Stage 2A)";
 			data = /incbin/("u-boot-nodtb.bin");
 			type = "kernel";
 			arch = "arm64";
@@ -64,7 +64,7 @@ cat > build/u-boot-mr7500-ramboot.its << 'ITS'
 			};
 		};
 		fdt {
-			description = "Linksys MR7500 Stage 1 DTB";
+			description = "Linksys MR7500 Stage 2A DTB";
 			data = /incbin/("u-boot.dtb");
 			type = "flat_dt";
 			arch = "arm64";
@@ -87,6 +87,6 @@ cat > build/u-boot-mr7500-ramboot.its << 'ITS'
 ITS
 
 ./build/tools/mkimage -f build/u-boot-mr7500-ramboot.its build/u-boot-mr7500-ramboot.itb
-echo "=== U-Boot Stage 1 Artifacts ==="
+echo "=== U-Boot Stage 2A Artifacts ==="
 ls -lh build/u-boot.elf build/u-boot-mr7500-mbn.elf build/u-boot-mr7500-ramboot.itb
 sha256sum build/u-boot.elf build/u-boot-mr7500-mbn.elf build/u-boot-mr7500-ramboot.itb

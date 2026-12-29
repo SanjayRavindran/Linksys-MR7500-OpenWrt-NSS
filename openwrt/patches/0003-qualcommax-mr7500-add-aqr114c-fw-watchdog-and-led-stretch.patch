@@ -1,24 +1,11 @@
-From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
-Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LED blink stretch
-
+diff --git a/target/linux/qualcommax/patches-6.18/0986-net-phy-aquantia-fw-watchdog-and-led-stretch.patch b/target/linux/qualcommax/patches-6.18/0986-net-phy-aquantia-fw-watchdog-and-led-stretch.patch
+new file mode 100644
+index 0000000..788f7d7
 --- /dev/null
 +++ b/target/linux/qualcommax/patches-6.18/0986-net-phy-aquantia-fw-watchdog-and-led-stretch.patch
-@@ -0,0 +1,1116 @@
-+From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
-+Subject: [PATCH] net: phy: aquantia: add async FW watchdog reload and fix LED blink stretch
-+
-+Rebased onto Linux 6.18 (aqr_gen1_*/aqr_gen2_*/aqr_gen4_* ops).
-+- Fixes inverted VEND1_GLOBAL_LED_PROV_ACT_STRETCH GENMASK(1, 0) and enables
-+  100 ms blink stretch on TX/RX activity.
-+- Caches and restores PHY LED hw-control rules across config_init, resume,
-+  and firmware reload.
-+- Offloads aqr_firmware_reload() to system_unbound_wq (neither rtnl_lock nor
-+  phydev->lock held during ~29s MDIO upload), with GPIO hard-reset fallback
-+  and unbounded steady-state 300s retries (no permanent give-up cap).
-+- Never returns < 0 from read_status on reload failure.
-+
-+--- a/drivers/net/phy/aquantia/aquantia.h
-++++ b/drivers/net/phy/aquantia/aquantia.h
+@@ -0,0 +1,1179 @@
++--- a/drivers/net/phy/aquantia/aquantia.h	2026-12-29 13:33:58.220767925 +0000
+++++ b/drivers/net/phy/aquantia/aquantia.h	2026-12-29 13:33:58.222555467 +0000
 +@@ -9,8 +9,10 @@
 + #ifndef AQUANTIA_H
 + #define AQUANTIA_H
@@ -70,7 +57,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + /* Custom driver definitions for constructing a single variable out of
 +  * aggregate firmware build information. These do not represent hardware
 +  * fields.
-+@@ -228,6 +240,19 @@
++@@ -228,6 +240,20 @@
 + 	u64 fingerprint;
 + 	unsigned long leds_active_low;
 + 	unsigned long leds_active_high;
@@ -87,10 +74,11 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++	u8 fw_reload_fails;
 ++	bool fw_hb_seen;
 ++	bool fw_loaded;
+++	bool fw_deferred;
 + 	bool wait_on_global_cfg;
 + 	struct aqr_global_syscfg global_cfg[AQR_NUM_GLOBAL_CFG];
 + };
-+@@ -239,6 +264,7 @@
++@@ -239,6 +265,7 @@
 + #endif
 + 
 + int aqr_firmware_load(struct phy_device *phydev);
@@ -98,7 +86,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 
 + int aqr_phy_led_blink_set(struct phy_device *phydev, u8 index,
 + 			  unsigned long *delay_on,
-+@@ -254,6 +280,7 @@
++@@ -254,6 +281,7 @@
 + int aqr_phy_led_active_low_set(struct phy_device *phydev, int index, bool enable);
 + int aqr_phy_led_polarity_set(struct phy_device *phydev, int index,
 + 			     unsigned long modes);
@@ -106,8 +94,8 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + int aqr_wait_reset_complete(struct phy_device *phydev);
 + 
 + #endif /* AQUANTIA_H */
-+--- a/drivers/net/phy/aquantia/aquantia_firmware.c
-++++ b/drivers/net/phy/aquantia/aquantia_firmware.c
++--- a/drivers/net/phy/aquantia/aquantia_firmware.c	2026-12-29 13:33:58.221014187 +0000
+++++ b/drivers/net/phy/aquantia/aquantia_firmware.c	2026-12-29 13:33:58.222957231 +0000
 +@@ -1,7 +1,9 @@
 + // SPDX-License-Identifier: GPL-2.0
 + 
@@ -211,7 +199,22 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 		phydev_err(phydev, "firmware loading failed: %d\n", ret);
 + 
 + 	kfree(buf);
-+@@ -342,7 +366,7 @@
++@@ -334,15 +358,19 @@
++ 		return ret;
++ 	}
++ 
++-	ret = request_firmware(&fw, fw_name, dev);
+++	ret = request_firmware_direct(&fw, fw_name, dev);
++ 	if (ret) {
++-		phydev_err(phydev, "failed to find FW file %s (%d)\n",
++-			   fw_name, ret);
+++		if (ret == -ENOENT && system_state < SYSTEM_RUNNING)
+++			phydev_info(phydev, "FW file %s not yet available (rootfs not mounted); deferring load\n",
+++				    fw_name);
+++		else
+++			phydev_err(phydev, "failed to find FW file %s (%d)\n",
+++				   fw_name, ret);
++ 		return ret;
 + 	}
 + 
 + 	ret = aqr_fw_boot(phydev, fw->data, fw->size, AQR_FW_SRC_FS);
@@ -220,7 +223,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 		phydev_err(phydev, "firmware loading failed: %d\n", ret);
 + 
 + 	release_firmware(fw);
-+@@ -350,6 +374,14 @@
++@@ -350,6 +378,14 @@
 + 	return ret;
 + }
 + 
@@ -235,7 +238,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + int aqr_firmware_load(struct phy_device *phydev)
 + {
 + 	int ret;
-+@@ -360,21 +392,25 @@
++@@ -360,21 +396,33 @@
 + 	ret = aqr_wait_reset_complete(phydev);
 + 	switch (ret) {
 + 	case 0:
@@ -259,13 +262,21 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 			return ret;
 + 
 + 		ret = aqr_firmware_load_fs(phydev);
+++		if (ret == -ENOENT && system_state < SYSTEM_RUNNING) {
+++			struct aqr107_priv *priv = phydev->priv;
+++
+++			if (priv)
+++				priv->fw_deferred = true;
+++			aqr_mark_fw_managed(phydev);
+++			return 0;
+++		}
 + 		if (ret)
 + 			return ret;
 ++		aqr_mark_fw_managed(phydev);
 + 		break;
 + 	default:
 + 		/* PHY read error, propagate it to the caller */
-+@@ -383,3 +419,43 @@
++@@ -383,3 +431,43 @@
 + 
 + 	return 0;
 + }
@@ -309,8 +320,8 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++
 ++	return aqr_firmware_load_fs(phydev);
 ++}
-+--- a/drivers/net/phy/aquantia/aquantia_hwmon.c
-++++ b/drivers/net/phy/aquantia/aquantia_hwmon.c
++--- a/drivers/net/phy/aquantia/aquantia_hwmon.c	2026-12-29 13:33:58.221214097 +0000
+++++ b/drivers/net/phy/aquantia/aquantia_hwmon.c	2026-12-29 11:11:38.298078615 +0000
 +@@ -91,8 +91,12 @@
 + 			  u32 attr, int channel, long *value)
 + {
@@ -335,8 +346,8 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 
 + 	if (type != hwmon_temp)
 + 		return -EOPNOTSUPP;
-+--- a/drivers/net/phy/aquantia/aquantia_leds.c
-++++ b/drivers/net/phy/aquantia/aquantia_leds.c
++--- a/drivers/net/phy/aquantia/aquantia_leds.c	2026-12-29 13:33:58.221406129 +0000
+++++ b/drivers/net/phy/aquantia/aquantia_leds.c	2026-12-29 13:33:58.223160474 +0000
 +@@ -4,6 +4,7 @@
 +  * Author: Daniel Golle <daniel@makrotopia.org>
 +  */
@@ -356,7 +367,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 
 ++	if (priv) {
 ++		__clear_bit(index, &priv->led_hw_ctrl);
-++		if (atomic_read(&priv->fw_reloading))
+++		if (atomic_read(&priv->fw_reloading) || priv->fw_deferred)
 ++			return 0;
 ++	}
 ++
@@ -380,7 +391,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	if (index >= AQR_MAX_LEDS)
 + 		return -EINVAL;
 + 
-++	if (priv && atomic_read(&priv->fw_reloading)) {
+++	if (priv && (atomic_read(&priv->fw_reloading) || priv->fw_deferred)) {
 ++		*rules = test_bit(index, &priv->led_hw_ctrl) ?
 ++			 priv->led_rules[index] : 0;
 ++		return 0;
@@ -432,7 +443,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++	if (index >= AQR_MAX_LEDS)
 ++		return -EINVAL;
 ++
-++	if (priv && atomic_read(&priv->fw_reloading)) {
+++	if (priv && (atomic_read(&priv->fw_reloading) || priv->fw_deferred)) {
 ++		priv->led_rules[index] = rules;
 ++		__set_bit(index, &priv->led_hw_ctrl);
 ++		return 0;
@@ -457,7 +468,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 
 +-	if (force_active_high || force_active_low)
 ++	if (force_active_high || force_active_low) {
-++		if (priv && atomic_read(&priv->fw_reloading))
+++		if (priv && (atomic_read(&priv->fw_reloading) || priv->fw_deferred))
 ++			return 0;
 + 		return aqr_phy_led_active_low_set(phydev, index, force_active_low);
 ++	}
@@ -495,8 +506,8 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++
 ++	return 0;
 ++}
-+--- a/drivers/net/phy/aquantia/aquantia_main.c
-++++ b/drivers/net/phy/aquantia/aquantia_main.c
++--- a/drivers/net/phy/aquantia/aquantia_main.c	2026-12-29 13:33:58.221732936 +0000
+++++ b/drivers/net/phy/aquantia/aquantia_main.c	2026-12-29 13:33:58.226848254 +0000
 +@@ -10,6 +10,7 @@
 + #include <linux/kernel.h>
 + #include <linux/module.h>
@@ -535,7 +546,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++{
 ++	struct aqr107_priv *priv = phydev->priv;
 ++
-++	if (priv && atomic_read(&priv->fw_reloading))
+++	if (priv && (atomic_read(&priv->fw_reloading) || priv->fw_deferred))
 ++		return 0;
 ++
 ++	return __aqr_config_aneg(phydev);
@@ -585,7 +596,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	irq_status = phy_read_mmd(phydev, MDIO_MMD_AN,
 + 				  MDIO_AN_TX_VEND_INT_STATUS2);
 + 	if (irq_status < 0) {
-+@@ -663,12 +694,236 @@
++@@ -663,12 +694,249 @@
 + 	return interface;
 + }
 + 
@@ -632,7 +643,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++	struct aqr107_priv *priv = container_of(work, struct aqr107_priv,
 ++						fw_reload_work);
 ++	struct phy_device *phydev = priv->phydev;
-++	bool should_reload = false, trigger = false, hard_reset;
+++	bool should_reload = false, trigger = false, hard_reset, was_deferred;
 ++	u8 attempt;
 ++	int fw_id, hb, ret;
 ++
@@ -666,13 +677,17 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++	priv->fw_healthy_since = 0;
 ++	phydev->link = 0;
 ++	attempt = priv->fw_reload_fails < U8_MAX ? priv->fw_reload_fails + 1 : U8_MAX;
-++	hard_reset = attempt >= 2;
+++	was_deferred = priv->fw_deferred;
+++	hard_reset = !was_deferred && attempt >= 2;
 ++	/* Never hold phydev->lock during the ~29s MDIO firmware upload */
 ++	mutex_unlock(&phydev->lock);
 ++
-++	phydev_warn(phydev,
-++		    "AQR firmware lost or stalled; reloading (attempt %u%s)\n",
-++		    attempt, hard_reset ? ", hard reset" : "");
+++	if (was_deferred)
+++		phydev_info(phydev, "Loading deferred AQR firmware\n");
+++	else
+++		phydev_warn(phydev,
+++			    "AQR firmware lost or stalled; reloading (attempt %u%s)\n",
+++			    attempt, hard_reset ? ", hard reset" : "");
 ++
 ++	ret = aqr_firmware_reload(phydev, hard_reset);
 ++	if (!ret && !atomic_read(&priv->fw_reload_abort))
@@ -702,18 +717,20 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++		return;
 ++	}
 ++
-++	if (!ret)
+++	if (!ret) {
+++		priv->fw_deferred = false;
 ++		ret = phydev->drv && phydev->drv->config_init ?
 ++		      phydev->drv->config_init(phydev) :
 ++		      aqr_gen1_config_init(phydev);
-++	if (!ret && phydev->interrupts == PHY_INTERRUPT_ENABLED)
-++		ret = aqr_config_intr(phydev);
-++	if (!ret)
-++		ret = (phydev->drv && phydev->drv->config_aneg == aqr_config_aneg_set_prot) ?
-++		      __aqr_config_aneg_set_prot(phydev) :
-++		      __aqr_config_aneg(phydev);
-++	if (!ret && phydev->autoneg == AUTONEG_ENABLE)
-++		ret = genphy_c45_restart_aneg(phydev);
+++		if (!ret && phydev->interrupts == PHY_INTERRUPT_ENABLED)
+++			ret = aqr_config_intr(phydev);
+++		if (!ret)
+++			ret = (phydev->drv && phydev->drv->config_aneg == aqr_config_aneg_set_prot) ?
+++			      __aqr_config_aneg_set_prot(phydev) :
+++			      __aqr_config_aneg(phydev);
+++		if (!ret && phydev->autoneg == AUTONEG_ENABLE)
+++			ret = genphy_c45_restart_aneg(phydev);
+++	}
 ++
 ++	priv->last_reload_jiffies = jiffies ? jiffies : 1;
 ++	/* Saturate backoff exponent at max (300s); never permanently stop retrying */
@@ -734,10 +751,13 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++				priv->fw_hb_seen = true;
 ++		}
 ++		priv->fw_stuck_cnt = 0;
+++		if (was_deferred)
+++			priv->fw_reload_fails = 0;
 ++		priv->fw_healthy_since = jiffies ? jiffies : 1;
 ++		phydev->link = 0;
 ++		trigger = true;
-++		phydev_info(phydev, "AQR firmware reloaded successfully\n");
+++		phydev_info(phydev, "AQR firmware %s successfully\n",
+++			    was_deferred ? "loaded" : "reloaded");
 ++	}
 ++
 ++	atomic_set(&priv->fw_reloading, 0);
@@ -794,6 +814,9 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 ++	    time_before(jiffies, priv->last_reload_jiffies + backoff))
 ++		return false;
 ++
+++	if (priv->fw_deferred && system_state == SYSTEM_RUNNING && fw_id == 0)
+++		return aqr107_schedule_fw_reload(phydev);
+++
 ++	if (fw_id == 0) {
 ++		if (++priv->fw_stuck_cnt < 2)
 ++			return false;
@@ -814,7 +837,8 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	int val;
 + 
 ++	/* Never return < 0 on reload to avoid permanent PHY_ERROR/PHY_HALTED */
-++	if (aqr107_check_fw_health(phydev)) {
+++	if (aqr107_check_fw_health(phydev) ||
+++	    (phydev->priv && ((struct aqr107_priv *)phydev->priv)->fw_deferred)) {
 ++		phydev->link = 0;
 ++		return 0;
 ++	}
@@ -822,7 +846,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	ret = aqr_read_status(phydev);
 + 	if (ret)
 + 		return ret;
-+@@ -797,6 +1052,11 @@
++@@ -797,6 +1065,11 @@
 + static int aqr107_get_tunable(struct phy_device *phydev,
 + 			      struct ethtool_tunable *tuna, void *data)
 + {
@@ -834,7 +858,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	switch (tuna->id) {
 + 	case ETHTOOL_PHY_DOWNSHIFT:
 + 		return aqr107_get_downshift(phydev, data);
-+@@ -808,6 +1068,11 @@
++@@ -808,6 +1081,11 @@
 + static int aqr107_set_tunable(struct phy_device *phydev,
 + 			      struct ethtool_tunable *tuna, const void *data)
 + {
@@ -846,7 +870,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	switch (tuna->id) {
 + 	case ETHTOOL_PHY_DOWNSHIFT:
 + 		return aqr107_set_downshift(phydev, *(const u8 *)data);
-+@@ -911,8 +1176,7 @@
++@@ -911,8 +1189,7 @@
 + static int aqr_gen1_config_init(struct phy_device *phydev)
 + {
 + 	struct aqr107_priv *priv = phydev->priv;
@@ -856,7 +880,24 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 
 + 	/* Check that the PHY interface type is compatible */
 + 	if (phydev->interface != PHY_INTERFACE_MODE_SGMII &&
-+@@ -956,17 +1220,17 @@
++@@ -930,6 +1207,16 @@
++ 	WARN(phydev->interface == PHY_INTERFACE_MODE_XGMII,
++ 	     "Your devicetree is out of date, please update it. The AQR107 family doesn't support XGMII, maybe you mean USXGMII.\n");
++ 
+++	if (priv && priv->fw_deferred) {
+++		int fw_id = phy_read_mmd(phydev, MDIO_MMD_VEND1, VEND1_GLOBAL_FW_ID);
+++
+++		if (fw_id <= 0) {
+++			__set_bit(phydev->interface, phydev->possible_interfaces);
+++			return 0;
+++		}
+++		priv->fw_deferred = false;
+++	}
+++
++ 	ret = aqr_wait_reset_complete(phydev);
++ 	if (!ret) {
++ 		/* The PHY might work without a firmware image, so only build a
++@@ -956,17 +1243,17 @@
 + 	if (ret)
 + 		return ret;
 + 
@@ -884,7 +925,20 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	}
 + 
 + 	return 0;
-+@@ -1262,8 +1526,16 @@
++@@ -1182,10 +1469,11 @@
++ 
++ static int aqr_gen2_config_init(struct phy_device *phydev)
++ {
+++	struct aqr107_priv *priv = phydev->priv;
++ 	int ret;
++ 
++ 	ret = aqr_gen1_config_init(phydev);
++-	if (ret)
+++	if (ret || (priv && priv->fw_deferred))
++ 		return ret;
++ 
++ 	return aqr_gen2_fill_interface_modes(phydev);
++@@ -1262,8 +1550,16 @@
 + 
 + static int aqr_gen1_suspend(struct phy_device *phydev)
 + {
@@ -901,7 +955,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	err = phy_set_bits_mmd(phydev, MDIO_MMD_VEND1, MDIO_CTRL1,
 + 			       MDIO_CTRL1_LPOWER);
 + 	if (err)
-+@@ -1274,17 +1546,41 @@
++@@ -1274,17 +1570,41 @@
 + 
 + static int aqr_gen1_resume(struct phy_device *phydev)
 + {
@@ -943,7 +997,16 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	return aqr_enable_usxgmii_autoneg(phydev);
 + }
 + 
-+@@ -1382,13 +1678,17 @@
++@@ -1321,7 +1641,7 @@
++ 	priv->wait_on_global_cfg = true;
++ 
++ 	ret = aqr_gen3_config_init(phydev);
++-	if (ret < 0)
+++	if (ret < 0 || (priv && priv->fw_deferred))
++ 		return ret;
++ 
++ 	ret = phy_clear_bits_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_PMA_TXDIS,
++@@ -1382,13 +1702,17 @@
 + 
 + static int aqr107_probe(struct phy_device *phydev)
 + {
@@ -964,7 +1027,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	ret = aqr_firmware_load(phydev);
 + 	if (ret)
 + 		return ret;
-+@@ -1396,6 +1696,19 @@
++@@ -1396,6 +1720,19 @@
 + 	return aqr_hwmon_probe(phydev);
 + }
 + 
@@ -984,7 +1047,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 
 + static struct phy_driver aqr_driver[] = {
 + {
-+@@ -1419,6 +1732,7 @@
++@@ -1419,6 +1756,7 @@
 + 	.name		= "Aquantia AQR105",
 + 	.get_features	= aqr105_get_features,
 + 	.probe		= aqr107_probe,
@@ -992,7 +1055,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.config_init	= aqr_gen1_config_init,
 + 	.config_aneg    = aqr105_config_aneg,
 + 	.config_intr	= aqr_config_intr,
-+@@ -1439,6 +1753,7 @@
++@@ -1439,6 +1777,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR107),
 + 	.name		= "Aquantia AQR107",
 + 	.probe		= aqr107_probe,
@@ -1000,7 +1063,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init	= aqr_gen2_config_init,
 + 	.config_aneg    = aqr_config_aneg,
-+@@ -1465,6 +1780,7 @@
++@@ -1465,6 +1804,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQCS109),
 + 	.name		= "Aquantia AQCS109",
 + 	.probe		= aqr107_probe,
@@ -1008,7 +1071,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init	= aqcs109_config_init,
 + 	.config_aneg    = aqr_config_aneg,
-+@@ -1492,6 +1808,7 @@
++@@ -1492,6 +1832,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR111),
 + 	.name		= "Aquantia AQR111",
 + 	.probe		= aqr107_probe,
@@ -1016,7 +1079,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init	= aqr_gen3_config_init,
 + 	.config_aneg    = aqr_config_aneg,
-+@@ -1519,6 +1836,7 @@
++@@ -1519,6 +1860,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR111B0),
 + 	.name		= "Aquantia AQR111B0",
 + 	.probe		= aqr107_probe,
@@ -1024,7 +1087,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init	= aqr_gen3_config_init,
 + 	.config_aneg    = aqr_config_aneg,
-+@@ -1556,6 +1874,7 @@
++@@ -1556,6 +1898,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR112),
 + 	.name		= "Aquantia AQR112",
 + 	.probe		= aqr107_probe,
@@ -1032,7 +1095,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.config_init	= aqr_gen3_config_init,
 + 	.config_aneg    = aqr_config_aneg_set_prot,
 + 	.config_intr	= aqr_config_intr,
-+@@ -1582,6 +1901,7 @@
++@@ -1582,6 +1925,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR112C),
 + 	.name		= "Aquantia AQR112C",
 + 	.probe		= aqr107_probe,
@@ -1040,7 +1103,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.config_init	= aqr_gen3_config_init,
 + 	.config_aneg    = aqr_config_aneg_set_prot,
 + 	.config_intr	= aqr_config_intr,
-+@@ -1608,6 +1928,7 @@
++@@ -1608,6 +1952,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR112R),
 + 	.name		= "Aquantia AQR112R",
 + 	.probe		= aqr107_probe,
@@ -1048,7 +1111,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.config_init	= aqr_gen3_config_init,
 + 	.config_aneg    = aqr_config_aneg_set_prot,
 + 	.config_intr	= aqr_config_intr,
-+@@ -1634,6 +1955,7 @@
++@@ -1634,6 +1979,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR412),
 + 	.name		= "Aquantia AQR412",
 + 	.probe		= aqr107_probe,
@@ -1056,7 +1119,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.config_init	= aqr_gen3_config_init,
 + 	.config_aneg    = aqr_config_aneg_set_prot,
 + 	.config_intr	= aqr_config_intr,
-+@@ -1655,6 +1977,7 @@
++@@ -1655,6 +2001,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR412C),
 + 	.name		= "Aquantia AQR412C",
 + 	.probe		= aqr107_probe,
@@ -1064,7 +1127,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.config_init	= aqr_gen3_config_init,
 + 	.config_aneg    = aqr_config_aneg,
 + 	.config_intr	= aqr_config_intr,
-+@@ -1676,6 +1999,7 @@
++@@ -1676,6 +2023,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR113),
 + 	.name		= "Aquantia AQR113",
 + 	.probe          = aqr107_probe,
@@ -1072,7 +1135,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init    = aqr_gen4_config_init,
 + 	.config_aneg    = aqr_config_aneg,
-+@@ -1702,6 +2026,7 @@
++@@ -1702,6 +2050,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR113C),
 + 	.name           = "Aquantia AQR113C",
 + 	.probe          = aqr107_probe,
@@ -1080,7 +1143,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init    = aqr_gen4_config_init,
 + 	.config_aneg    = aqr_config_aneg,
-+@@ -1728,6 +2053,7 @@
++@@ -1728,6 +2077,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR114C),
 + 	.name           = "Aquantia AQR114C",
 + 	.probe          = aqr107_probe,
@@ -1088,7 +1151,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init    = aqr_gen4_config_init,
 + 	.config_aneg    = aqr_config_aneg,
-+@@ -1755,6 +2081,7 @@
++@@ -1755,6 +2105,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR115),
 + 	.name		= "Aquantia AQR115",
 + 	.probe		= aqr107_probe,
@@ -1096,7 +1159,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init	= aqr_gen4_config_init,
 + 	.config_aneg	= aqr_config_aneg,
-+@@ -1782,6 +2109,7 @@
++@@ -1782,6 +2133,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR115C),
 + 	.name           = "Aquantia AQR115C",
 + 	.probe          = aqr107_probe,
@@ -1104,7 +1167,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init    = aqr_gen4_config_init,
 + 	.config_aneg    = aqr_config_aneg,
-+@@ -1809,6 +2137,7 @@
++@@ -1809,6 +2161,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_AQR813),
 + 	.name		= "Aquantia AQR813",
 + 	.probe		= aqr107_probe,
@@ -1112,7 +1175,7 @@ Subject: [PATCH] qualcommax: mr7500: add AQR114C async FW watchdog reload and LE
 + 	.get_rate_matching = aqr_gen2_get_rate_matching,
 + 	.config_init	= aqr_gen4_config_init,
 + 	.config_aneg    = aqr_config_aneg,
-+@@ -1835,6 +2164,7 @@
++@@ -1835,6 +2188,7 @@
 + 	PHY_ID_MATCH_MODEL(PHY_ID_CUX3410),
 + 	.name           = "Aquantia CUX3410",
 + 	.probe          = aqr107_probe,
