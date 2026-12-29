@@ -52,13 +52,13 @@ cat > build/u-boot-mr7500-ramboot.its << 'ITS'
 	images {
 		uboot {
 			description = "Upstream U-Boot v2026.10 ARM64 (MR7500 Stage 2A)";
-			data = /incbin/("u-boot-nodtb.bin");
+			data = /incbin/("u-boot.bin");
 			type = "kernel";
 			arch = "arm64";
 			os = "linux";
 			compression = "none";
-			load = <0x4a400000>;
-			entry = <0x4a400000>;
+			load = <0x42000000>;
+			entry = <0x42000000>;
 			hash-1 {
 				algo = "sha256";
 			};
