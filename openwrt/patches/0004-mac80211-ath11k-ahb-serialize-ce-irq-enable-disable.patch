@@ -1,0 +1,115 @@
+From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
+Subject: [PATCH] mac80211: ath11k: serialize AHB CE IRQ enable/disable RMWs
+
+--- /dev/null
++++ b/package/kernel/mac80211/patches/ath11k/990-wifi-ath11k-ahb-serialize-ce-irq-enable-disable.patch
+@@ -0,0 +1,109 @@
++From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
++Subject: [PATCH] wifi: ath11k: serialize AHB CE interrupt enable/disable RMWs
++
++--- a/drivers/net/wireless/ath/ath11k/ahb.h
+++++ b/drivers/net/wireless/ath/ath11k/ahb.h
++@@ -22,6 +22,8 @@
++ struct ath11k_base;
++ 
++ struct ath11k_ahb {
+++	/* Serializes shared CE host IE1/IE2/IE3 register RMW across CPUs */
+++	spinlock_t ce_irq_lock;
++ 	struct rproc *tgt_rproc;
++ 	struct {
++ 		struct device *dev;
++--- a/drivers/net/wireless/ath/ath11k/ahb.c
+++++ b/drivers/net/wireless/ath/ath11k/ahb.c
++@@ -265,62 +265,45 @@
++ 		enable_irq(irq_grp->ab->irq_num[irq_grp->irqs[i]]);
++ }
++ 
++-static void ath11k_ahb_setbit32(struct ath11k_base *ab, u8 bit, u32 offset)
+++static void ath11k_ahb_modbit32(struct ath11k_base *ab, u8 bit, u32 offset, bool set)
++ {
++ 	u32 val;
++ 
++ 	val = ath11k_ahb_read32(ab, offset);
++-	ath11k_ahb_write32(ab, offset, val | BIT(bit));
+++	if (set)
+++		val |= BIT(bit);
+++	else
+++		val &= ~BIT(bit);
+++	ath11k_ahb_write32(ab, offset, val);
++ }
++ 
++-static void ath11k_ahb_clearbit32(struct ath11k_base *ab, u8 bit, u32 offset)
+++static void ath11k_ahb_ce_irq_set(struct ath11k_base *ab, u16 ce_id, bool enable)
++ {
++-	u32 val;
++-
++-	val = ath11k_ahb_read32(ab, offset);
++-	ath11k_ahb_write32(ab, offset, val & ~BIT(bit));
++-}
++-
++-static void ath11k_ahb_ce_irq_enable(struct ath11k_base *ab, u16 ce_id)
++-{
++-	const struct ce_attr *ce_attr;
+++	const struct ce_attr *ce_attr = &ab->hw_params.host_ce_config[ce_id];
++ 	const struct ce_ie_addr *ce_ie_addr = ab->hw_params.ce_ie_addr;
++-	u32 ie1_reg_addr, ie2_reg_addr, ie3_reg_addr;
++-
++-	ie1_reg_addr = ce_ie_addr->ie1_reg_addr;
++-	ie2_reg_addr = ce_ie_addr->ie2_reg_addr;
++-	ie3_reg_addr = ce_ie_addr->ie3_reg_addr;
+++	struct ath11k_ahb *ab_ahb = ath11k_ahb_priv(ab);
+++	unsigned long flags;
++ 
++-	ce_attr = &ab->hw_params.host_ce_config[ce_id];
+++	spin_lock_irqsave(&ab_ahb->ce_irq_lock, flags);
++ 	if (ce_attr->src_nentries)
++-		ath11k_ahb_setbit32(ab, ce_id, ie1_reg_addr);
+++		ath11k_ahb_modbit32(ab, ce_id, ce_ie_addr->ie1_reg_addr, enable);
++ 
++ 	if (ce_attr->dest_nentries) {
++-		ath11k_ahb_setbit32(ab, ce_id, ie2_reg_addr);
++-		ath11k_ahb_setbit32(ab, ce_id + CE_HOST_IE_3_SHIFT,
++-				    ie3_reg_addr);
+++		ath11k_ahb_modbit32(ab, ce_id, ce_ie_addr->ie2_reg_addr, enable);
+++		ath11k_ahb_modbit32(ab, ce_id + CE_HOST_IE_3_SHIFT,
+++				    ce_ie_addr->ie3_reg_addr, enable);
++ 	}
+++	spin_unlock_irqrestore(&ab_ahb->ce_irq_lock, flags);
++ }
++ 
++-static void ath11k_ahb_ce_irq_disable(struct ath11k_base *ab, u16 ce_id)
+++static void ath11k_ahb_ce_irq_enable(struct ath11k_base *ab, u16 ce_id)
++ {
++-	const struct ce_attr *ce_attr;
++-	const struct ce_ie_addr *ce_ie_addr = ab->hw_params.ce_ie_addr;
++-	u32 ie1_reg_addr, ie2_reg_addr, ie3_reg_addr;
++-
++-	ie1_reg_addr = ce_ie_addr->ie1_reg_addr;
++-	ie2_reg_addr = ce_ie_addr->ie2_reg_addr;
++-	ie3_reg_addr = ce_ie_addr->ie3_reg_addr;
++-
++-	ce_attr = &ab->hw_params.host_ce_config[ce_id];
++-	if (ce_attr->src_nentries)
++-		ath11k_ahb_clearbit32(ab, ce_id, ie1_reg_addr);
+++	ath11k_ahb_ce_irq_set(ab, ce_id, true);
+++}
++ 
++-	if (ce_attr->dest_nentries) {
++-		ath11k_ahb_clearbit32(ab, ce_id, ie2_reg_addr);
++-		ath11k_ahb_clearbit32(ab, ce_id + CE_HOST_IE_3_SHIFT,
++-				      ie3_reg_addr);
++-	}
+++static void ath11k_ahb_ce_irq_disable(struct ath11k_base *ab, u16 ce_id)
+++{
+++	ath11k_ahb_ce_irq_set(ab, ce_id, false);
++ }
++ 
++ static void ath11k_ahb_sync_ce_irqs(struct ath11k_base *ab)
++@@ -1258,6 +1241,7 @@
++ 	ab->userpd_id = userpd_id;
++ 	ab->fw_mode = ATH11K_FIRMWARE_MODE_NORMAL;
++ 	platform_set_drvdata(pdev, ab);
+++	spin_lock_init(&ath11k_ahb_priv(ab)->ce_irq_lock);
++ 
++ 	ret = ath11k_pcic_register_pci_ops(ab, pci_ops);
++ 	if (ret) {

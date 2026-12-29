@@ -1,5 +1,6 @@
-# OpenWrt build output & temporary files
+# OpenWrt / U-Boot build outputs and temporary files
 bin/
+build/
 build_dir/
 staging_dir/
 tmp/
@@ -11,18 +12,22 @@ feeds/
 *.rej
 *~
 
-# Firmware binaries and partition images
+# Proprietary firmware binaries, images, and build artifacts (never track)
 *.bin
 *.cld
 *.itb
 *.img
+*.elf
+*.mbn
+*.ko
+*.o
 *.tar
-*.tar.gz
+*.tar.*
 *.ubi
 
 # Keep .gitkeep files in empty dirs
 !.gitkeep
-!files/lib/firmware/marvell/.gitkeep
+!openwrt/files/lib/firmware/marvell/.gitkeep
 
 # OS & Editor files
 .DS_Store

@@ -1,0 +1,283 @@
+From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
+Subject: [PATCH] qualcommax: mr7500: add AQR114C MDIO wait, USXGMII AN, and probe/LED race fixes
+
+--- /dev/null
++++ b/target/linux/qualcommax/patches-6.18/0982-net-mdio-fwnode-wait-for-c45-phy-with-reset-gpios.patch
+@@ -0,0 +1,61 @@
++From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
++Subject: [PATCH] net: mdio: fwnode: wait for C45 PHY with reset-gpios to boot ROM
++
++--- a/drivers/net/mdio/fwnode_mdio.c
+++++ b/drivers/net/mdio/fwnode_mdio.c
++@@ -7,7 +7,9 @@
++  */
++ 
++ #include <linux/acpi.h>
+++#include <linux/delay.h>
++ #include <linux/dev_printk.h>
+++#include <linux/jiffies.h>
++ #include <linux/fwnode_mdio.h>
++ #include <linux/of.h>
++ #include <linux/phy.h>
++@@ -97,6 +99,9 @@
++ }
++ EXPORT_SYMBOL(fwnode_mdiobus_phy_device_register);
++ 
+++#define FWNODE_MDIO_C45_PROBE_TIMEOUT_MS	15000
+++#define FWNODE_MDIO_C45_PROBE_RETRY_MS		250
+++
++ int fwnode_mdiobus_register_phy(struct mii_bus *bus,
++ 				struct fwnode_handle *child, u32 addr)
++ {
++@@ -111,10 +116,33 @@
++ 		return PTR_ERR(mii_ts);
++ 
++ 	is_c45 = fwnode_device_is_compatible(child, "ethernet-phy-ieee802.3-c45");
++-	if (is_c45 || fwnode_get_phy_id(child, &phy_id))
+++	if (is_c45 || fwnode_get_phy_id(child, &phy_id)) {
++ 		phy = get_phy_device(bus, addr, is_c45);
++-	else
+++
+++		/* A PHY's reset-gpios is only handled once the PHY device has
+++		 * been found, so a Clause 45 PHY still booting its internal ROM
+++		 * (e.g. Aquantia AQR114C on the Linksys MR7500) can initially
+++		 * return -ENODEV. Give it time to respond before failing probe.
+++		 */
+++		if (is_c45 && IS_ERR(phy) && PTR_ERR(phy) == -ENODEV &&
+++		    fwnode_property_present(child, "reset-gpios")) {
+++			unsigned long start = jiffies;
+++			unsigned long timeout =
+++				start + msecs_to_jiffies(FWNODE_MDIO_C45_PROBE_TIMEOUT_MS);
+++
+++			while (IS_ERR(phy) && PTR_ERR(phy) == -ENODEV &&
+++			       time_before(jiffies, timeout)) {
+++				msleep(FWNODE_MDIO_C45_PROBE_RETRY_MS);
+++				phy = get_phy_device(bus, addr, is_c45);
+++			}
+++			if (!IS_ERR(phy))
+++				dev_info(&bus->dev,
+++					 "C45 PHY at address %u became ready after %u ms\n",
+++					 addr, jiffies_to_msecs(jiffies - start));
+++		}
+++	} else {
++ 		phy = phy_device_create(bus, addr, phy_id, 0, NULL);
+++	}
++ 	if (IS_ERR(phy)) {
++ 		rc = PTR_ERR(phy);
++ 		goto clean_mii_ts;
+--- /dev/null
++++ b/target/linux/qualcommax/patches-6.18/0983-net-phy-aquantia-enable-usxgmii-autoneg.patch
+@@ -0,0 +1,127 @@
++From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
++Subject: [PATCH] net: phy: aquantia: robustly enable USXGMII C37 AN on AQR114C
++
++--- a/drivers/net/phy/aquantia/aquantia_main.c
+++++ b/drivers/net/phy/aquantia/aquantia_main.c
++@@ -224,14 +224,49 @@
++ 				      MDIO_AN_RESVD_VEND_PROV_MDIX_MASK, val);
++ }
++ 
++-static int aqr107_config_usx_aneg_en(struct phy_device *phydev)
+++static int aqr_gen1_wait_processor_intensive_op(struct phy_device *phydev);
+++
+++/* AQR114C firmware reports VEND1_GLOBAL_FW_ID before internal provisioning
+++ * tables finish initializing GLOBAL_CFG_100M and PHYXS registers, briefly
+++ * overwriting PHYXS 4:0xc441 back to 0x0000 ~40 ms after FW_ID becomes
+++ * non-zero. Wait for OP_IN_PROG and GLOBAL_CFG_100M before setting 4:0xc441.
+++ */
+++static int aqr_wait_fw_provisioning(struct phy_device *phydev)
+++{
+++	int ret, val;
+++
+++	ret = aqr_gen1_wait_processor_intensive_op(phydev);
+++	if (ret && ret != -ETIMEDOUT)
+++		return ret;
+++
+++	if (phydev->interface != PHY_INTERFACE_MODE_USXGMII)
+++		return 0;
+++
+++	ret = phy_read_mmd_poll_timeout(phydev, MDIO_MMD_VEND1,
+++					VEND1_GLOBAL_CFG_100M, val, val != 0,
+++					1000, 200000, false);
+++	if (ret && ret != -ETIMEDOUT)
+++		return ret;
+++
+++	usleep_range(10000, 15000);
+++	return 0;
+++}
+++
+++static int aqr_enable_usxgmii_autoneg(struct phy_device *phydev)
++ {
++-	u16 val;
+++	int val;
+++
+++	if (phydev->interface != PHY_INTERFACE_MODE_USXGMII)
+++		return 0;
++ 
++-	val = phy_read_mmd(phydev, MDIO_MMD_PHYXS, MDIO_PHYXS_TX_RSVD_VEND_PROV2);
++-	val |= MDIO_PHYXS_TX_RSVD_VEND_PROV2_ANEG;
+++	val = phy_read_mmd(phydev, MDIO_MMD_PHYXS, MDIO_PHYXS_VEND_PROV2);
+++	if (val < 0)
+++		return val;
+++	if (val & MDIO_PHYXS_VEND_PROV2_USX_AN)
+++		return 0;
++ 
++-	return phy_write_mmd(phydev, MDIO_MMD_PHYXS, MDIO_PHYXS_TX_RSVD_VEND_PROV2, val);
+++	return phy_set_bits_mmd(phydev, MDIO_MMD_PHYXS, MDIO_PHYXS_VEND_PROV2,
+++				MDIO_PHYXS_VEND_PROV2_USX_AN);
++ }
++ 
++ static int aqr_config_aneg(struct phy_device *phydev)
++@@ -286,6 +321,10 @@
++ 	if (ret > 0)
++ 		changed = true;
++ 
+++	ret = aqr_enable_usxgmii_autoneg(phydev);
+++	if (ret)
+++		return ret;
+++
++ 	return genphy_c45_check_and_restart_aneg(phydev, changed);
++ }
++ 
++@@ -634,8 +673,10 @@
++ 	if (ret)
++ 		return ret;
++ 
++-	if (!phydev->link)
+++	if (!phydev->link) {
+++		aqr_enable_usxgmii_autoneg(phydev);
++ 		return 0;
+++	}
++ 
++ 	/* The status register is not immediately correct on line side link up.
++ 	 * Poll periodically until it reflects the correct ON state.
++@@ -684,6 +725,10 @@
++ 
++ 	phydev->interface = aqr_translate_interface(phydev, interface);
++ 
+++	ret = aqr_enable_usxgmii_autoneg(phydev);
+++	if (ret)
+++		return ret;
+++
++ 	if (phydev->autoneg == AUTONEG_DISABLE)
++ 		return 0;
++ 
++@@ -895,13 +940,17 @@
++ 			return ret;
++ 	}
++ 
+++	ret = aqr_wait_fw_provisioning(phydev);
+++	if (ret)
+++		return ret;
+++
++ 	ret = aqr107_set_downshift(phydev, MDIO_AN_VEND_PROV_DOWNSHIFT_DFLT);
++ 	if (ret)
++ 		return ret;
++ 
++-	ret = aqr107_config_usx_aneg_en(phydev);
+++	ret = aqr_enable_usxgmii_autoneg(phydev);
++ 	if (ret)
++-		phydev_err(phydev, "USX autonegotiation disabled, ret: %d\n", ret);
+++		return ret;
++ 
++ 	ret = aqr107_config_mdi(phydev);
++ 	if (ret)
++@@ -1232,7 +1281,11 @@
++ 	if (err)
++ 		return err;
++ 
++-	return aqr_gen1_wait_processor_intensive_op(phydev);
+++	err = aqr_wait_fw_provisioning(phydev);
+++	if (err)
+++		return err;
+++
+++	return aqr_enable_usxgmii_autoneg(phydev);
++ }
++ 
++ static int aqr115c_get_features(struct phy_device *phydev)
+--- /dev/null
++++ b/target/linux/qualcommax/patches-6.18/0984-net-phy-serialize-attach-with-probe.patch
+@@ -0,0 +1,43 @@
++From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
++Subject: [PATCH] net: phy: serialize phy_attach_direct() with phy_probe()
++
++--- a/drivers/net/phy/phy_device.c
+++++ b/drivers/net/phy/phy_device.c
++@@ -1881,6 +1881,13 @@
++ 
++ 	get_device(d);
++ 
+++	/*
+++	 * Serialize with driver core probing (really_probe() sets d->driver
+++	 * before calling phy_probe()). Slow C45 PHYs uploading firmware over
+++	 * MDIO (e.g., AQR114C ~29s) must finish probe before attachment.
+++	 */
+++	device_lock(d);
+++
++ 	/* Assume that if there is no driver, that it doesn't
++ 	 * exist, and we should use the genphy driver.
++ 	 */
++@@ -1895,6 +1902,7 @@
++ 
++ 	if (!try_module_get(d->driver->owner)) {
++ 		phydev_err(phydev, "failed to get the device driver module\n");
+++		device_unlock(d);
++ 		err = -EIO;
++ 		goto error_put_device;
++ 	}
++@@ -1904,10 +1912,14 @@
++ 		if (err >= 0)
++ 			err = device_bind_driver(d);
++ 
++-		if (err)
+++		if (err) {
+++			device_unlock(d);
++ 			goto error_module_put;
+++		}
++ 	}
++ 
+++	device_unlock(d);
+++
++ 	if (phydev->attached_dev) {
++ 		dev_err(&dev->dev, "PHY already attached\n");
++ 		err = -EBUSY;
+--- /dev/null
++++ b/target/linux/qualcommax/patches-6.18/0985-net-phy-led-hw-control-check-registered-netdev.patch
+@@ -0,0 +1,37 @@
++From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
++Subject: [PATCH] net: phy: guard hw_control_get_device for unregistered netdevs
++
++--- a/drivers/net/phy/phy_device.c
+++++ b/drivers/net/phy/phy_device.c
++@@ -3312,7 +3312,8 @@
++ 	struct phy_led *phyled = to_phy_led(led_cdev);
++ 	struct phy_device *phydev = phyled->phydev;
++ 
++-	if (phydev->attached_dev)
+++	if (phydev->attached_dev &&
+++	    phydev->attached_dev->reg_state == NETREG_REGISTERED)
++ 		return &phydev->attached_dev->dev;
++ 	return NULL;
++ }
++--- a/drivers/leds/trigger/ledtrig-netdev.c
+++++ b/drivers/leds/trigger/ledtrig-netdev.c
++@@ -754,12 +754,14 @@
++ 		if (dev) {
++ 			const char *name = dev_name(dev);
++ 
++-			trigger_data->hw_control = true;
++-			set_device_name(trigger_data, name, strlen(name));
+++			if (name) {
+++				trigger_data->hw_control = true;
+++				set_device_name(trigger_data, name, strlen(name));
++ 
++-			rc = led_cdev->hw_control_get(led_cdev, &mode);
++-			if (!rc)
++-				trigger_data->mode = mode;
+++				rc = led_cdev->hw_control_get(led_cdev, &mode);
+++				if (!rc)
+++					trigger_data->mode = mode;
+++			}
++ 		}
++ 	}
++ 

@@ -1,0 +1,474 @@
+From 00abb92ee96b6e3641cf5a545f9ea9d80315d1f0 Mon Sep 17 00:00:00 2001
+From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
+Date: Tue, 29 Dec 2026 10:51:07 +0000
+Subject: [PATCH] ipq6018: linksys mr7500: add Stage 1 upstream U-Boot v2026.10
+ support
+
+- Add minimal IPQ6018 GCC clock driver (BLSP1 UART3 + AHB + QPIC clocks/resets).
+- Add minimal IPQ6018 TLMM pinctrl driver (UART3, MDIO, PWM/GPIO mux slots).
+- Add Linksys MR7500 Stage 1 DTS, reserved-memory map (matching live boot log),
+  PS_HOLD reset node, and linksys_mr7500_defconfig.
+---
+ .../dts/ipq6018-linksys-mr7500-u-boot.dtsi    |  60 +++++++++
+ configs/linksys_mr7500_defconfig              |  45 +++++++
+ drivers/clk/qcom/Kconfig                      |   7 +
+ drivers/clk/qcom/Makefile                     |   1 +
+ drivers/clk/qcom/clock-ipq6018.c              |  90 +++++++++++++
+ drivers/pinctrl/qcom/Kconfig                  |   8 ++
+ drivers/pinctrl/qcom/Makefile                 |   1 +
+ drivers/pinctrl/qcom/pinctrl-ipq6018.c        | 124 ++++++++++++++++++
+ .../src/arm64/qcom/ipq6018-linksys-mr7500.dts |  34 +++++
+ 9 files changed, 370 insertions(+)
+ create mode 100644 arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
+ create mode 100644 configs/linksys_mr7500_defconfig
+ create mode 100644 drivers/clk/qcom/clock-ipq6018.c
+ create mode 100644 drivers/pinctrl/qcom/pinctrl-ipq6018.c
+ create mode 100644 dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
+
+diff --git a/arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi b/arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
+new file mode 100644
+index 00000000..b040cd60
+--- /dev/null
++++ b/arch/arm/dts/ipq6018-linksys-mr7500-u-boot.dtsi
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * U-Boot specific additions for Linksys MR7500 (IPQ6018).
++ * Reserved regions match the verified live MR7500 memory map:
++ *   0x00060000..0x00065fff  RPM msg RAM
++ *   0x40000000..0x40ffffff  NSS0 DDR (16 MiB)
++ *   0x4a100000..0x4a4fffff  Bootloader / APPSBL (4 MiB)
++ *   0x4a600000..0x4a9fffff  QSEE / TrustZone (4 MiB)
++ *   0x4aa00000..0x4aafffff  SMEM (1 MiB)
++ *   0x4ab00000..0x4fffffff  WCSS Q6 / M3 (85 MiB)
++ *   0x50000000..0x500fffff  ramoops (1 MiB)
++ */
++
++/ {
++	soc@0 {
++		restart@4ab000 {
++			compatible = "qcom,pshold";
++			reg = <0x0 0x004ab000 0x0 0x4>;
++		};
++	};
++
++	reserved-memory {
++		nss_region: memory@40000000 {
++			no-map;
++			reg = <0x0 0x40000000 0x0 0x01000000>;
++		};
++
++		bootloader_region: bootloader@4a100000 {
++			no-map;
++			reg = <0x0 0x4a100000 0x0 0x00400000>;
++		};
++
++		tz_region: memory@4a600000 {
++			no-map;
++			reg = <0x0 0x4a600000 0x0 0x00400000>;
++		};
++
++		smem_region: memory@4aa00000 {
++			no-map;
++			reg = <0x0 0x4aa00000 0x0 0x00100000>;
++		};
++
++		ramoops_region: ramoops@50000000 {
++			no-map;
++			reg = <0x0 0x50000000 0x0 0x00100000>;
++		};
++	};
++};
++
++&gcc {
++	bootph-all;
++};
++
++&tlmm {
++	bootph-all;
++};
++
++&blsp1_uart3 {
++	bootph-all;
++};
+diff --git a/configs/linksys_mr7500_defconfig b/configs/linksys_mr7500_defconfig
+new file mode 100644
+index 00000000..08071f6e
+--- /dev/null
++++ b/configs/linksys_mr7500_defconfig
+@@ -0,0 +1,45 @@
++CONFIG_ARM=y
++CONFIG_SKIP_LOWLEVEL_INIT=y
++CONFIG_POSITION_INDEPENDENT=y
++CONFIG_SYS_INIT_SP_BSS_OFFSET=0x100000
++CONFIG_ARCH_SNAPDRAGON=y
++CONFIG_TEXT_BASE=0x4a400000
++CONFIG_NR_DRAM_BANKS=8
++CONFIG_DEFAULT_DEVICE_TREE="qcom/ipq6018-linksys-mr7500"
++CONFIG_SYS_LOAD_ADDR=0x44000000
++CONFIG_DEBUG_UART_BASE=0x78b1000
++CONFIG_DEBUG_UART_CLOCK=1843200
++CONFIG_DEBUG_UART=y
++CONFIG_DEBUG_UART_ANNOUNCE=y
++CONFIG_REMAKE_ELF=y
++# CONFIG_EFI_LOADER is not set
++CONFIG_FIT=y
++CONFIG_FIT_VERBOSE=y
++# CONFIG_BOOTSTD is not set
++CONFIG_OF_UPSTREAM=y
++CONFIG_OF_SEPARATE=y
++# CONFIG_OF_BOARD_SETUP is not set
++CONFIG_SYS_PBSIZE=1024
++CONFIG_DISPLAY_BOARDINFO_LATE=y
++CONFIG_HUSH_PARSER=y
++CONFIG_BOOTDELAY=3
++CONFIG_SYS_PROMPT="MR7500> "
++CONFIG_CMD_MEMTEST=y
++CONFIG_CMD_MD5SUM=y
++CONFIG_CLK=y
++CONFIG_CLK_QCOM_IPQ6018=y
++CONFIG_MSM_GPIO=y
++CONFIG_PINCTRL=y
++CONFIG_PINCONF=y
++CONFIG_PINCTRL_QCOM_IPQ6018=y
++CONFIG_MSM_SERIAL=y
++CONFIG_SYSRESET=y
++CONFIG_SYSRESET_QCOM_PSHOLD=y
++CONFIG_SMEM=y
++CONFIG_MSM_SMEM=y
++CONFIG_SOC_QCOM=y
++# CONFIG_NET is not set
++# CONFIG_INPUT is not set
++# CONFIG_I2C is not set
++# CONFIG_USB is not set
++# CONFIG_DISPLAY_CPUINFO is not set
+diff --git a/drivers/clk/qcom/Kconfig b/drivers/clk/qcom/Kconfig
+index 9ad233c8..a145e997 100644
+--- a/drivers/clk/qcom/Kconfig
++++ b/drivers/clk/qcom/Kconfig
+@@ -39,6 +39,13 @@ config CLK_QCOM_IPQ5424
+ 	  on the Qualcomm IPQ5424 SoC. This driver supports the clocks
+ 	  and resets exposed by the GCC hardware block.
+ 
++config CLK_QCOM_IPQ6018
++	bool "Qualcomm IPQ6018 GCC"
++	select CLK_QCOM
++	help
++	  Say Y here to enable support for the Global Clock Controller
++	  on the Qualcomm IPQ6018 SoC.
++
+ config CLK_QCOM_IPQ9574
+ 	bool "Qualcomm IPQ9574 GCC"
+ 	select CLK_QCOM
+diff --git a/drivers/clk/qcom/Makefile b/drivers/clk/qcom/Makefile
+index c0d95a63..d8cdab73 100644
+--- a/drivers/clk/qcom/Makefile
++++ b/drivers/clk/qcom/Makefile
+@@ -8,6 +8,7 @@ obj-$(CONFIG_CLK_QCOM_APQ8016) += clock-apq8016.o
+ obj-$(CONFIG_CLK_QCOM_APQ8096) += clock-apq8096.o
+ obj-$(CONFIG_CLK_QCOM_IPQ4019) += clock-ipq4019.o
+ obj-$(CONFIG_CLK_QCOM_IPQ5424) += clock-ipq5424.o
++obj-$(CONFIG_CLK_QCOM_IPQ6018) += clock-ipq6018.o
+ obj-$(CONFIG_CLK_QCOM_IPQ9574) += clock-ipq9574.o
+ obj-$(CONFIG_CLK_QCOM_MILOS) += clock-milos.o
+ obj-$(CONFIG_CLK_QCOM_QCM2290) += clock-qcm2290.o
+diff --git a/drivers/clk/qcom/clock-ipq6018.c b/drivers/clk/qcom/clock-ipq6018.c
+new file mode 100644
+index 00000000..84162227
+--- /dev/null
++++ b/drivers/clk/qcom/clock-ipq6018.c
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Clock driver for Qualcomm IPQ6018 GCC (Stage 1: BLSP1 UART3 + QPIC)
++ *
++ * Register offsets verified against Linux 6.18 drivers/clk/qcom/gcc-ipq6018.c.
++ */
++
++#include <linux/types.h>
++#include <clk-uclass.h>
++#include <dm.h>
++#include <linux/bitops.h>
++#include <dt-bindings/clock/qcom,gcc-ipq6018.h>
++#include <dt-bindings/reset/qcom,gcc-ipq6018.h>
++
++#include "clock-qcom.h"
++
++/* GCC parent map for BLSP1 UART3: P_XO=0, P_GPLL0=1, P_GPLL0_DIV2=4 (400 MHz) */
++#define IPQ6018_CFG_CLK_SRC_GPLL0_DIV2		(4 << 8)
++
++#define GCC_BLSP1_UART3_APPS_CMD_RCGR		0x04034
++
++static ulong ipq6018_set_rate(struct clk *clk, ulong rate)
++{
++	struct msm_clk_priv *priv = dev_get_priv(clk->dev);
++
++	switch (clk->id) {
++	case GCC_BLSP1_UART3_APPS_CLK:
++		if (rate == 1843200) {
++			/* 400 MHz / 2 * 144 / 15625 = 1,843,200 Hz (pre_div=3 -> /2) */
++			clk_rcg_set_rate_mnd(priv->base, GCC_BLSP1_UART3_APPS_CMD_RCGR,
++					     3, 144, 15625, IPQ6018_CFG_CLK_SRC_GPLL0_DIV2, 16);
++		} else {
++			/* 400 MHz * 144 / 15625 = 3,686,400 Hz */
++			clk_rcg_set_rate_mnd(priv->base, GCC_BLSP1_UART3_APPS_CMD_RCGR,
++					     1, 144, 15625, IPQ6018_CFG_CLK_SRC_GPLL0_DIV2, 16);
++			rate = 3686400;
++		}
++		return rate;
++	default:
++		return -EINVAL;
++	}
++}
++
++static const struct gate_clk ipq6018_clks[] = {
++	GATE_CLK_POLLED(GCC_BLSP1_AHB_CLK,		0x0b004, BIT(10), 0x01008),
++	GATE_CLK_POLLED(GCC_BLSP1_UART3_APPS_CLK,	0x0402c, BIT(0),  0x0402c),
++	GATE_CLK_POLLED(GCC_QPIC_AHB_CLK,		0x57024, BIT(0),  0x57024),
++	GATE_CLK_POLLED(GCC_QPIC_CLK,			0x57020, BIT(0),  0x57020),
++};
++
++static int ipq6018_enable(struct clk *clk)
++{
++	struct msm_clk_priv *priv = dev_get_priv(clk->dev);
++
++	if (clk->id >= ARRAY_SIZE(ipq6018_clks) || !ipq6018_clks[clk->id].reg)
++		return -EINVAL;
++
++	return qcom_gate_clk_en(priv, clk->id);
++}
++
++static const struct qcom_reset_map ipq6018_gcc_resets[] = {
++	[GCC_BLSP1_BCR] = { 0x01000, 0 },
++	[GCC_BLSP1_UART3_BCR] = { 0x04028, 0 },
++	[GCC_QPIC_BCR] = { 0x57018, 0 },
++};
++
++static struct msm_clk_data ipq6018_gcc_data = {
++	.clks = ipq6018_clks,
++	.num_clks = ARRAY_SIZE(ipq6018_clks),
++	.resets = ipq6018_gcc_resets,
++	.num_resets = ARRAY_SIZE(ipq6018_gcc_resets),
++	.enable = ipq6018_enable,
++	.set_rate = ipq6018_set_rate,
++};
++
++static const struct udevice_id gcc_ipq6018_of_match[] = {
++	{
++		.compatible = "qcom,gcc-ipq6018",
++		.data = (ulong)&ipq6018_gcc_data,
++	},
++	{ }
++};
++
++U_BOOT_DRIVER(gcc_ipq6018) = {
++	.name		= "gcc_ipq6018",
++	.id		= UCLASS_NOP,
++	.of_match	= gcc_ipq6018_of_match,
++	.bind		= qcom_cc_bind,
++	.flags		= DM_FLAG_PRE_RELOC | DM_FLAG_DEFAULT_PD_CTRL_OFF,
++};
+diff --git a/drivers/pinctrl/qcom/Kconfig b/drivers/pinctrl/qcom/Kconfig
+index 0bea461f..9ff67bce 100644
+--- a/drivers/pinctrl/qcom/Kconfig
++++ b/drivers/pinctrl/qcom/Kconfig
+@@ -46,6 +46,14 @@ config PINCTRL_QCOM_IPQ5424
+ 	  Say Y here to enable support for pinctrl on the IPQ5424 SoC,
+ 	  as well as the associated GPIO driver.
+ 
++config PINCTRL_QCOM_IPQ6018
++	bool "Qualcomm IPQ6018 Pinctrl"
++	default y if PINCTRL_QCOM_GENERIC
++	select PINCTRL_QCOM
++	help
++	  Say Y here to enable support for pinctrl on the IPQ6018 SoC,
++	  as well as the associated GPIO driver.
++
+ config PINCTRL_QCOM_IPQ9574
+ 	bool "Qualcomm IPQ9574 Pinctrl"
+ 	default y if PINCTRL_QCOM_GENERIC
+diff --git a/drivers/pinctrl/qcom/Makefile b/drivers/pinctrl/qcom/Makefile
+index 87cb128c..d317afb9 100644
+--- a/drivers/pinctrl/qcom/Makefile
++++ b/drivers/pinctrl/qcom/Makefile
+@@ -6,6 +6,7 @@ obj-$(CONFIG_PINCTRL_QCOM) += pinctrl-qcom.o
+ obj-$(CONFIG_PINCTRL_QCOM_APQ8016) += pinctrl-apq8016.o
+ obj-$(CONFIG_PINCTRL_QCOM_IPQ4019) += pinctrl-ipq4019.o
+ obj-$(CONFIG_PINCTRL_QCOM_IPQ5424) += pinctrl-ipq5424.o
++obj-$(CONFIG_PINCTRL_QCOM_IPQ6018) += pinctrl-ipq6018.o
+ obj-$(CONFIG_PINCTRL_QCOM_IPQ9574) += pinctrl-ipq9574.o
+ obj-$(CONFIG_PINCTRL_QCOM_APQ8096) += pinctrl-apq8096.o
+ obj-$(CONFIG_PINCTRL_QCOM_MILOS) += pinctrl-milos.o
+diff --git a/drivers/pinctrl/qcom/pinctrl-ipq6018.c b/drivers/pinctrl/qcom/pinctrl-ipq6018.c
+new file mode 100644
+index 00000000..4604b7f6
+--- /dev/null
++++ b/drivers/pinctrl/qcom/pinctrl-ipq6018.c
+@@ -0,0 +1,124 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Pinctrl driver for Qualcomm IPQ6018 (Stage 1: UART3, MDIO, PWM/GPIO)
++ *
++ * Pin mux slots verified against Linux 6.18 drivers/pinctrl/qcom/pinctrl-ipq6018.c.
++ */
++
++#include <dm.h>
++#include <linux/errno.h>
++
++#include "pinctrl-qcom.h"
++
++#define MAX_PIN_NAME_LEN 32
++static char pin_name[MAX_PIN_NAME_LEN] __section(".data");
++
++enum ipq6018_functions {
++	msm_mux_gpio,
++	msm_mux_blsp1_uart,
++	msm_mux_blsp2_uart,
++	msm_mux_blsp2_spi,
++	msm_mux_mdc,
++	msm_mux_mdio,
++	msm_mux_pwm03,
++	msm_mux_pwm13,
++	msm_mux_pwm23,
++	msm_mux_pwm33,
++	msm_mux_NA,
++};
++
++#define MSM_PIN_FUNCTION(fname)				\
++	[msm_mux_##fname] = {#fname, msm_mux_##fname}
++
++static const struct pinctrl_function msm_pinctrl_functions[] = {
++	MSM_PIN_FUNCTION(gpio),
++	MSM_PIN_FUNCTION(blsp1_uart),
++	MSM_PIN_FUNCTION(blsp2_uart),
++	MSM_PIN_FUNCTION(blsp2_spi),
++	MSM_PIN_FUNCTION(mdc),
++	MSM_PIN_FUNCTION(mdio),
++	MSM_PIN_FUNCTION(pwm03),
++	MSM_PIN_FUNCTION(pwm13),
++	MSM_PIN_FUNCTION(pwm23),
++	MSM_PIN_FUNCTION(pwm33),
++};
++
++typedef unsigned int msm_pin_function[10];
++
++#define PINGROUP(id, f1, f2, f3, f4, f5, f6, f7, f8, f9)	\
++	[id] = {	msm_mux_gpio,				\
++			msm_mux_##f1,				\
++			msm_mux_##f2,				\
++			msm_mux_##f3,				\
++			msm_mux_##f4,				\
++			msm_mux_##f5,				\
++			msm_mux_##f6,				\
++			msm_mux_##f7,				\
++			msm_mux_##f8,				\
++			msm_mux_##f9,				\
++	}
++
++static const msm_pin_function ipq6018_pin_functions[] = {
++	PINGROUP(29, NA, NA, pwm03, NA, NA, NA, NA, NA, NA),
++	PINGROUP(30, NA, pwm13, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(31, NA, pwm23, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(32, NA, pwm33, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(44, blsp2_uart, blsp2_spi, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(45, blsp2_uart, blsp2_spi, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(64, mdc, NA, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(65, mdio, NA, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(79, NA, NA, NA, NA, NA, NA, NA, NA, NA),
++};
++
++static const char *ipq6018_get_function_name(struct udevice *dev,
++					     unsigned int selector)
++{
++	return msm_pinctrl_functions[selector].name;
++}
++
++static const char *ipq6018_get_pin_name(struct udevice *dev,
++					unsigned int selector)
++{
++	snprintf(pin_name, MAX_PIN_NAME_LEN, "gpio%u", selector);
++	return pin_name;
++}
++
++static int ipq6018_get_function_mux(unsigned int pin, unsigned int selector)
++{
++	unsigned int i;
++	const msm_pin_function *func;
++
++	if (pin >= ARRAY_SIZE(ipq6018_pin_functions))
++		return -EINVAL;
++
++	func = ipq6018_pin_functions + pin;
++	for (i = 0; i < 10; i++)
++		if ((*func)[i] == selector)
++			return i;
++
++	return -EINVAL;
++}
++
++static const struct msm_pinctrl_data ipq6018_data = {
++	.pin_data = {
++		.pin_count = 80,
++	},
++	.functions_count = ARRAY_SIZE(msm_pinctrl_functions),
++	.get_function_name = ipq6018_get_function_name,
++	.get_function_mux = ipq6018_get_function_mux,
++	.get_pin_name = ipq6018_get_pin_name,
++};
++
++static const struct udevice_id msm_pinctrl_ids[] = {
++	{ .compatible = "qcom,ipq6018-pinctrl", .data = (ulong)&ipq6018_data },
++	{ }
++};
++
++U_BOOT_DRIVER(pinctrl_ipq6018) = {
++	.name		= "pinctrl_ipq6018",
++	.id		= UCLASS_NOP,
++	.of_match	= msm_pinctrl_ids,
++	.ops		= &msm_pinctrl_ops,
++	.bind		= msm_pinctrl_bind,
++	.flags		= DM_FLAG_PRE_RELOC,
++};
+diff --git a/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts b/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
+new file mode 100644
+index 00000000..9946f164
+--- /dev/null
++++ b/dts/upstream/src/arm64/qcom/ipq6018-linksys-mr7500.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * Linksys MR7500 (Hydra Pro 6E, IPQ6018) Stage 1 U-Boot Device Tree
++ */
++
++/dts-v1/;
++
++#include "ipq6018.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++
++/ {
++	model = "Linksys MR7500";
++	compatible = "linksys,mr7500", "qcom,ipq6018";
++
++	aliases {
++		serial0 = &blsp1_uart3;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0x0 0x40000000 0x0 0x20000000>;
++	};
++};
++
++&blsp1_uart3 {
++	pinctrl-0 = <&serial_3_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <1843200>;
++	status = "okay";
++};
+-- 
+2.53.0
+

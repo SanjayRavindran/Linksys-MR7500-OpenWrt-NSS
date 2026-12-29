@@ -1,0 +1,178 @@
+From: Linksys MR7500 Upstream Rebase <mr7500@localhost>
+Subject: [PATCH] qualcommax: mr7500: fix DTS (PSGMII, AQR114C FS FW, BT hog), WAN LEDs, and image size
+
+- Switch QCA8075 package-mode and swport1..4 phy-mode from qsgmii to psgmii
+  (fixes OpenWrt #25746 silent LAN RX on Linksys MR7500).
+- Drop nvmem-cells = <&aqr_fw> from ethernet-phy@8 and partition-0-ethphyfw
+  so Linux always loads /lib/firmware/marvell/AQR114C.cld (v5.6.5) instead
+  of stale OEM mtd9 (v5.4.B).
+- Disable broken CSR8811 blsp1_uart2 and hold GPIO 34 low via tlmm gpio-hog.
+- Fix wan-port-link LED name (green:wan) and drop unsupported link_10.
+- Cap IMAGE_SIZE at 83968k (dual-slot safe) and include kmod-phy-aquantia.
+
+--- a/target/linux/qualcommax/dts/ipq6018-mr7500.dts
++++ b/target/linux/qualcommax/dts/ipq6018-mr7500.dts
+@@ -17,7 +17,6 @@
+ 
+ 	aliases {
+ 		serial0 = &blsp1_uart3;
+-		serial1 = &blsp1_uart2;
+ 
+ 		led-boot = &led_system_blue;
+ 		led-running = &led_system_blue;
+@@ -174,32 +173,11 @@
+ 		};
+ 	};
+ 
+-	hsuart_pins: hsuart_pins {
+-		pins = "gpio71", "gpio72", "gpio69", "gpio70";
+-		function = "blsp1_uart";
+-		drive-strength = <8>;
+-		bias-disable;
+-	};
+-
+-	btcoex_pins: btcoex_pins {
+-		mux_0 {
+-			pins = "gpio51";
+-			function = "pta1_1";
+-			drive-strength = <6>;
+-			bias-pull-down;
+-		};
+-		mux_1 {
+-			pins = "gpio53";
+-			function = "pta1_0";
+-			drive-strength = <6>;
+-			bias-pull-down;
+-		};
+-		mux_2 {
+-			pins = "gpio52";
+-			function = "pta1_2";
+-			drive-strength = <6>;
+-			bias-pull-down;
+-		};
++	bt_reset_hog {
++		gpio-hog;
++		gpios = <34 GPIO_ACTIVE_HIGH>;
++		output-low;
++		line-name = "bt-reset";
+ 	};
+ };
+ 
+@@ -222,7 +200,7 @@
+ 		compatible = "qcom,qca8075-package";
+ 		reg = <0>;
+ 
+-		qcom,package-mode = "qsgmii";
++		qcom,package-mode = "psgmii";
+ 
+ 		qca8075_0: ethernet-phy@0 {
+ 			compatible = "ethernet-phy-ieee802.3-c22";
+@@ -328,8 +306,6 @@
+ 		reset-deassert-us = <250000>;
+ 		compatible = "ethernet-phy-ieee802.3-c45";
+ 		firmware-name = "marvell/AQR114C.cld";
+-		nvmem-cells = <&aqr_fw>;
+-		nvmem-cell-names = "firmware";
+ 
+ 		leds {
+ 			#address-cells = <1>;
+@@ -386,7 +362,7 @@
+ 			reg = <1>;
+ 			label = "lan1";
+ 			phy-handle = <&qca8075_0>;
+-			phy-mode = "qsgmii";
++			phy-mode = "psgmii";
+ 			pcs-handle = <&uniphy0 0>;
+ 			nvmem-cells = <&hw_mac_addr 1>;
+ 			nvmem-cell-names = "mac-address";
+@@ -396,7 +372,7 @@
+ 			reg = <2>;
+ 			label = "lan2";
+ 			phy-handle = <&qca8075_1>;
+-			phy-mode = "qsgmii";
++			phy-mode = "psgmii";
+ 			pcs-handle = <&uniphy0 1>;
+ 			nvmem-cells = <&hw_mac_addr 1>;
+ 			nvmem-cell-names = "mac-address";
+@@ -406,7 +382,7 @@
+ 			reg = <3>;
+ 			label = "lan3";
+ 			phy-handle = <&qca8075_2>;
+-			phy-mode = "qsgmii";
++			phy-mode = "psgmii";
+ 			pcs-handle = <&uniphy0 2>;
+ 			nvmem-cells = <&hw_mac_addr 1>;
+ 			nvmem-cell-names = "mac-address";
+@@ -416,7 +392,7 @@
+ 			reg = <4>;
+ 			label = "lan4";
+ 			phy-handle = <&qca8075_3>;
+-			phy-mode = "qsgmii";
++			phy-mode = "psgmii";
+ 			pcs-handle = <&uniphy0 3>;
+ 			nvmem-cells = <&hw_mac_addr 1>;
+ 			nvmem-cell-names = "mac-address";
+@@ -442,15 +418,8 @@
+ };
+ 
+ &blsp1_uart2 {
+-	pinctrl-0 = <&hsuart_pins &btcoex_pins>;
+-	pinctrl-names = "default";
+-	dmas = <&blsp_dma 2>, <&blsp_dma 3>;
+-	dma-names = "tx", "rx";
+-	status = "okay";
+-	bluetooth { // doesn't work
+-		compatible = "csr,8811";
+-		enable-gpios = <&tlmm 34 GPIO_ACTIVE_LOW>;
+-	};
++	/* CSR8811 BT disabled; held in hardware reset via tlmm bt_reset_hog (GPIO 34 low) */
++	status = "disabled";
+ };
+ 
+ &qpic_bam {
+@@ -488,17 +457,6 @@
+ 			partition-0-ethphyfw {
+ 				label = "0:ethphyfw";
+ 				read-only;
+-
+-				nvmem-layout {
+-					compatible = "fixed-layout";
+-					#address-cells = <1>;
+-					#size-cells = <1>;
+-
+-					aqr_fw: firmware@0 {
+-						/* Skip the QCOM MBN Header of 40 bytes */
+-						reg = <0x28 0x60002>;
+-					};
+-				};
+ 			};
+ 		};
+ 	};
+--- a/target/linux/qualcommax/ipq60xx/base-files/etc/board.d/01_leds
++++ b/target/linux/qualcommax/ipq60xx/base-files/etc/board.d/01_leds
+@@ -28,8 +28,8 @@
+ 	ucidef_set_led_netdev "lan3-port-traffic" "LAN3-PORT-TRAFFIC" "90000.mdio-1:02:orange:lan" "lan3" "tx rx link_10 link_100 link_1000"
+ 	ucidef_set_led_netdev "lan4-port-link" "LAN4-PORT-LINK" "90000.mdio-1:03:green:lan" "lan4" "link_10 link_100 link_1000"
+ 	ucidef_set_led_netdev "lan4-port-traffic" "LAN4-PORT-TRAFFIC" "90000.mdio-1:03:orange:lan" "lan4" "tx rx link_10 link_100 link_1000"
+-	ucidef_set_led_netdev "wan-port-link" "WAN-PORT-LINK" "90000.mdio-1:08:green:lan" "wan" "link_10 link_100 link_1000 link_2500 link_5000"
+-	ucidef_set_led_netdev "wan-port-traffic" "WAN-PORT-TRAFFIC" "90000.mdio-1:08:orange:wan" "wan" "tx rx link_10 link_100 link_1000 link_2500 link_5000"
++	ucidef_set_led_netdev "wan-port-link" "WAN-PORT-LINK" "90000.mdio-1:08:green:wan" "wan" "link_100 link_1000 link_2500 link_5000"
++	ucidef_set_led_netdev "wan-port-traffic" "WAN-PORT-TRAFFIC" "90000.mdio-1:08:orange:wan" "wan" "tx rx link_100 link_1000 link_2500 link_5000"
+ 	;;
+ yuncore,fap650)
+ 	ucidef_set_led_netdev "wlan5ghz" "WLAN 5GHz LED" "blue:wlan-5ghz" "wlan0" "tx rx"
+--- a/target/linux/qualcommax/image/ipq60xx.mk
++++ b/target/linux/qualcommax/image/ipq60xx.mk
+@@ -185,10 +185,10 @@
+ 	DEVICE_MODEL := MR7500
+ 	SOC := ipq6018
+ 	NAND_SIZE := 512m
+-	IMAGE_SIZE := 147456k
++	IMAGE_SIZE := 83968k
+ 	DEVICE_PACKAGES += ipq-wifi-linksys_mr7500 \
+ 		ath11k-firmware-qcn9074 kmod-ath11k-pci \
+-		kmod-leds-pwm
++		kmod-leds-pwm kmod-phy-aquantia
+ endef
+ TARGET_DEVICES += linksys_mr7500
+ 
